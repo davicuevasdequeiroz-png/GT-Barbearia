@@ -1,0 +1,1315 @@
+// ============================================================================
+// GT BARBEARIA — LÓGICA DO SISTEMA DE RECEPÇÃO, FILA OFFLINE & PÓS-VENDA
+// ============================================================================
+
+const CONFIG = window.GT_RECEPCAO_CONFIG;
+
+const STORAGE_KEYS = {
+  ACTIVE_UNIT: 'gt_recepcao_active_unit',
+  LOCAL_RECORDS: 'gt_recepcao_records_cache_v1',
+  OFFLINE_QUEUE: 'gt_recepcao_offline_queue_v1',
+  DEMO_SESSION: 'gt_recepcao_demo_auth',
+  DEMO_SEEDED: 'gt_recepcao_demo_seeded_v1'
+};
+
+const state = {
+  user: null,
+  isDemoAuth: false,
+  activeUnit: null,
+  activeTab: 'register',
+  activeStrategy: 'crosssell',
+  records: [],
+  offlineQueue: [],
+  clientProfiles: [],
+  firebaseAuth: null
+};
+
+// ─── Utilitários de Data (sempre fuso local para não virar o dia às 21h!) ───
+function getTodayISO() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function formatISOToBR(isoDate) {
+  if (!isoDate || !isoDate.includes('-')) return isoDate || '';
+  const [y, m, d] = isoDate.split('-');
+  return `${d}/${m}/${y}`;
+}
+
+function daysBetweenISO(olderISO, newerISO) {
+  if (!olderISO || !newerISO) return 0;
+  const [y1, m1, d1] = olderISO.split('-').map(Number);
+  const [y2, m2, d2] = newerISO.split('-').map(Number);
+  const utc1 = Date.UTC(y1, m1 - 1, d1);
+  const utc2 = Date.UTC(y2, m2 - 1, d2);
+  return Math.max(0, Math.floor((utc2 - utc1) / 86400000));
+}
+
+function shiftDaysISO(baseISO, deltaDays) {
+  const [y, m, d] = baseISO.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  dt.setDate(dt.getDate() + deltaDays);
+  const yy = dt.getFullYear();
+  const mm = String(dt.getMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
+// ─── Utilitários de Texto, Telefone e Segurança ───
+function normalizeText(str) {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+function onlyDigits(str) {
+  return String(str || '').replace(/\D/g, '');
+}
+
+function formatPhoneBR(value) {
+  let digits = onlyDigits(value);
+  if (digits.startsWith('55') && digits.length > 11) {
+    digits = digits.slice(2);
+  }
+  digits = digits.slice(0, 11);
+  if (digits.length === 0) return '';
+  if (digits.length <= 2) return `(${digits}`;
+  if (digits.length <= 6) return `(${digits.slice(0, 2)}) ${digits.slice(2)}`;
+  if (digits.length <= 10) {
+    return `(${digits.slice(0, 2)}) ${digits.slice(2, 6)}-${digits.slice(6)}`;
+  }
+  return `(${digits.slice(0, 2)}) ${digits.slice(2, 7)}-${digits.slice(7)}`;
+}
+
+function escapeHTML(str) {
+  const div = document.createElement('div');
+  div.textContent = str == null ? '' : String(str);
+  return div.innerHTML;
+}
+
+function isFirebaseConfigured() {
+  const apiKey = CONFIG?.firebaseConfig?.apiKey || '';
+  return Boolean(apiKey && !apiKey.includes('COLE_SUA_') && !apiKey.includes('YOUR_'));
+}
+
+function isSheetsConfigured() {
+  const url = CONFIG?.googleSheetsWebAppUrl || '';
+  return Boolean(url && url.startsWith('https://script.google.com/'));
+}
+
+function isEmailAllowed(email) {
+  if (!email) return false;
+  const normalized = email.trim().toLowerCase();
+  const list = (CONFIG?.allowedEmails || []).map((e) => e.trim().toLowerCase()).filter(Boolean);
+  return list.includes(normalized);
+}
+
+// ─── Armazenamento Local & Semente de Demonstração ───
+function loadLocalState() {
+  try {
+    state.records = JSON.parse(localStorage.getItem(STORAGE_KEYS.LOCAL_RECORDS) || '[]');
+  } catch {
+    state.records = [];
+  }
+  try {
+    state.offlineQueue = JSON.parse(localStorage.getItem(STORAGE_KEYS.OFFLINE_QUEUE) || '[]');
+  } catch {
+    state.offlineQueue = [];
+  }
+
+  // Se ainda estiver sem Google Sheets conectado, popula exemplos realistas uma única vez
+  // para demonstrar o caso do "Joãozinho" e o radar de clientes sem voltar.
+  if (!isSheetsConfigured() && !localStorage.getItem(STORAGE_KEYS.DEMO_SEEDED) && state.records.length === 0) {
+    const today = getTodayISO();
+    state.records = [
+      {
+        id: 'demo-1',
+        date: shiftDaysISO(today, -62),
+        unitId: 'segismundo',
+        unitName: 'Segismundo Pereira',
+        clientName: 'Joãozinho Almeida',
+        phone: '(34) 99811-2233',
+        phoneDigits: '34998112233',
+        isPlanClient: false,
+        services: ['Corte', 'Barba'],
+        cosmetics: []
+      },
+      {
+        id: 'demo-2',
+        date: shiftDaysISO(today, -36),
+        unitId: 'segismundo',
+        unitName: 'Segismundo Pereira',
+        clientName: 'Joãozinho Almeida',
+        phone: '(34) 99811-2233',
+        phoneDigits: '34998112233',
+        isPlanClient: false,
+        services: ['Corte', 'Barba'],
+        cosmetics: []
+      },
+      {
+        id: 'demo-3',
+        date: shiftDaysISO(today, -14),
+        unitId: 'segismundo',
+        unitName: 'Segismundo Pereira',
+        clientName: 'Joãozinho Almeida',
+        phone: '(34) 99811-2233',
+        phoneDigits: '34998112233',
+        isPlanClient: false,
+        services: ['Corte', 'Barba'],
+        cosmetics: []
+      },
+      {
+        id: 'demo-4',
+        date: shiftDaysISO(today, -38),
+        unitId: 'granada',
+        unitName: 'Granada',
+        clientName: 'Matheus Ribeiro',
+        phone: '(34) 99744-5566',
+        phoneDigits: '34997445566',
+        isPlanClient: false,
+        services: ['Corte'],
+        cosmetics: ['Pomada Modeladora']
+      },
+      {
+        id: 'demo-5',
+        date: shiftDaysISO(today, -25),
+        unitId: 'segismundo',
+        unitName: 'Segismundo Pereira',
+        clientName: 'Lucas Ferreira',
+        phone: '(34) 99622-8899',
+        phoneDigits: '34996228899',
+        isPlanClient: false,
+        services: ['Corte', 'Sobrancelha'],
+        cosmetics: []
+      },
+      {
+        id: 'demo-6',
+        date: shiftDaysISO(today, -29),
+        unitId: 'granada',
+        unitName: 'Granada',
+        clientName: 'Rafael Costa',
+        phone: '(34) 99912-3400',
+        phoneDigits: '34999123400',
+        isPlanClient: false,
+        services: ['Corte'],
+        cosmetics: []
+      },
+      {
+        id: 'demo-7',
+        date: shiftDaysISO(today, -11),
+        unitId: 'granada',
+        unitName: 'Granada',
+        clientName: 'Rafael Costa',
+        phone: '(34) 99912-3400',
+        phoneDigits: '34999123400',
+        isPlanClient: false,
+        services: ['Corte'],
+        cosmetics: []
+      }
+    ];
+    saveLocalRecords();
+    localStorage.setItem(STORAGE_KEYS.DEMO_SEEDED, '1');
+  }
+
+  rebuildClientIntelligence();
+}
+
+function saveLocalRecords() {
+  localStorage.setItem(STORAGE_KEYS.LOCAL_RECORDS, JSON.stringify(state.records));
+}
+
+function saveOfflineQueue() {
+  localStorage.setItem(STORAGE_KEYS.OFFLINE_QUEUE, JSON.stringify(state.offlineQueue));
+  updateSyncIndicator();
+}
+
+// ─── Motor de Inteligência de Pós-Venda & Hábito de Compra ───
+function rebuildClientIntelligence() {
+  const today = getTodayISO();
+  const map = new Map();
+
+  // Ordena do mais antigo para o mais recente para consolidar histórico fielmente
+  const sorted = [...state.records].sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+
+  for (const rec of sorted) {
+    const digits = onlyDigits(rec.phoneDigits || rec.phone);
+    const key = digits.length >= 10 ? `tel:${digits}` : `nome:${normalizeText(rec.clientName)}`;
+    if (!key || key === 'nome:') continue;
+
+    if (!map.has(key)) {
+      map.set(key, {
+        key,
+        clientName: rec.clientName,
+        phone: rec.phone || '',
+        phoneDigits: digits,
+        isPlanClient: Boolean(rec.isPlanClient),
+        totalVisits: 0,
+        visitsLast45Days: 0,
+        lastVisitDate: rec.date,
+        lastUnitId: rec.unitId,
+        lastUnitName: rec.unitName,
+        serviceCounts: {},
+        cosmeticCounts: {},
+        lastCosmeticDate: null,
+        lastCosmeticName: null,
+        lastServices: []
+      });
+    }
+
+    const profile = map.get(key);
+    profile.clientName = rec.clientName || profile.clientName;
+    if (rec.phone) profile.phone = rec.phone;
+    if (digits.length >= 10) profile.phoneDigits = digits;
+    profile.isPlanClient = Boolean(rec.isPlanClient) || (rec.services || []).some((s) => /plano/i.test(s));
+    profile.totalVisits += 1;
+
+    if (daysBetweenISO(rec.date, today) <= 45) {
+      profile.visitsLast45Days += 1;
+    }
+
+    if (!profile.lastVisitDate || rec.date >= profile.lastVisitDate) {
+      profile.lastVisitDate = rec.date;
+      profile.lastUnitId = rec.unitId || profile.lastUnitId;
+      profile.lastUnitName = rec.unitName || profile.lastUnitName;
+      profile.lastServices = rec.services || [];
+    }
+
+    for (const svc of rec.services || []) {
+      if (!svc) continue;
+      profile.serviceCounts[svc] = (profile.serviceCounts[svc] || 0) + 1;
+    }
+
+    for (const cos of rec.cosmetics || []) {
+      if (!cos) continue;
+      profile.cosmeticCounts[cos] = (profile.cosmeticCounts[cos] || 0) + 1;
+      if (!profile.lastCosmeticDate || rec.date >= profile.lastCosmeticDate) {
+        profile.lastCosmeticDate = rec.date;
+        profile.lastCosmeticName = cos;
+      }
+    }
+  }
+
+  const rules = CONFIG.retentionRules || {};
+  const minVisits = rules.minVisitsForCrossSell || 2;
+  const warningDays = rules.warningDays || 21;
+  const inactiveDays = rules.inactiveDays || 32;
+  const restockDays = rules.cosmeticRestockDays || 35;
+
+  state.clientProfiles = Array.from(map.values()).map((p) => {
+    const daysSinceLastVisit = daysBetweenISO(p.lastVisitDate, today);
+    const daysSinceCosmetic = p.lastCosmeticDate ? daysBetweenISO(p.lastCosmeticDate, today) : null;
+
+    // Serviços habituais (presentes em pelo menos metade das idas)
+    const habitServices = Object.entries(p.serviceCounts)
+      .filter(([, count]) => count >= Math.max(1, Math.ceil(p.totalVisits * 0.5)))
+      .sort((a, b) => b[1] - a[1])
+      .map(([name]) => name);
+
+    const hasCorte = Boolean(p.serviceCounts['Corte']);
+    const hasBarba = Boolean(p.serviceCounts['Barba']);
+    const hasSobrancelha = Boolean(p.serviceCounts['Sobrancelha']);
+    const hasHidratacao = Boolean(p.serviceCounts['Hidratação / Selagem']);
+    const hasPigmentacao = Boolean(p.serviceCounts['Pigmentação']);
+    const totalCosmeticsBought = Object.values(p.cosmeticCounts).reduce((s, n) => s + n, 0);
+
+    // Lógica de Cross-Sell: NUNCA dar desconto no que ele já compra sempre!
+    let suggestedAddOn = null;
+    let crossSellReason = '';
+
+    if (p.totalVisits >= minVisits) {
+      if (hasCorte && hasBarba && !hasSobrancelha) {
+        suggestedAddOn = 'Sobrancelha';
+        crossSellReason = `Sempre faz Corte + Barba (${p.totalVisits} visitas) e ainda nunca incluiu Sobrancelha.`;
+      } else if (hasCorte && !hasSobrancelha && !hasBarba) {
+        suggestedAddOn = 'Sobrancelha (ou Barba)';
+        crossSellReason = `Vem há ${p.totalVisits} visitas fazendo apenas Corte — excelente margem p/ testar Sobrancelha.`;
+      } else if (hasCorte && hasSobrancelha && !hasBarba && !hasHidratacao) {
+        suggestedAddOn = 'Hidratação / Selagem';
+        crossSellReason = `Já é fiel em Corte + Sobrancelha (${p.totalVisits} visitas), mas nunca fez Hidratação/Selagem.`;
+      } else if (hasBarba && totalCosmeticsBought === 0) {
+        suggestedAddOn = 'Óleo ou Balm para Barba';
+        crossSellReason = `Cuida da barba há ${p.totalVisits} visitas, mas nunca levou linha home-care de barba.`;
+      } else if (hasCorte && hasBarba && hasSobrancelha && !hasPigmentacao && !hasHidratacao) {
+        suggestedAddOn = 'Hidratação ou Pigmentação';
+        crossSellReason = `Já faz o combo triplo (${p.totalVisits} visitas) — próximo degrau de ticket é tratamento químico/pigmentação.`;
+      }
+    }
+
+    // Dica enxuta de 1 linha para o balcão na hora da recepção
+    let counterTipHTML = '';
+    if (p.isPlanClient && totalCosmeticsBought === 0) {
+      counterTipHTML = `${p.totalVisits}ª visita registrada • Assinante Club GT: como hoje não desembolsa pelo plano, ofereça <strong>Pomada</strong> ou <strong>Sobrancelha/Barba avulsa</strong> no caixa.`;
+    } else if (suggestedAddOn) {
+      counterTipHTML = `${p.totalVisits} visitas (${habitServices.join(' + ')}) • Nunca fez <strong>${escapeHTML(suggestedAddOn)}</strong> — ofereça hoje com condição especial!`;
+    } else if (!p.isPlanClient && p.visitsLast45Days >= 2) {
+      const idealPlan = hasBarba ? 'Royal Club (R$ 139,99)' : hasSobrancelha ? 'Elite Club (R$ 104,99)' : 'Fresh Club (R$ 74,99)';
+      counterTipHTML = `Veio ${p.visitsLast45Days}x nos últimos 45 dias no avulso • Perfil quente para assinar o <strong>${idealPlan}</strong>!`;
+    } else {
+      counterTipHTML = `Última visita há ${daysSinceLastVisit} dia(s) (${escapeHTML((p.lastServices || []).join(', '))}).`;
+    }
+
+    // Classificação de Inatividade / Retorno
+    const isInactive = !p.isPlanClient && daysSinceLastVisit >= warningDays;
+    const isUrgentInactive = !p.isPlanClient && daysSinceLastVisit >= inactiveDays;
+
+    // Classificação de Reposição de Cosmético ou Upgrade para Assinatura
+    const needsCosmeticRestock = Boolean(p.lastCosmeticName && daysSinceCosmetic >= restockDays);
+    const isPlanCandidate = !p.isPlanClient && p.visitsLast45Days >= 2;
+    const recommendedPlanName = hasBarba
+      ? 'Royal Club GT (Corte + Barba ilimitados por R$ 139,99/mês)'
+      : hasSobrancelha
+        ? 'Elite Club GT (Corte + Sobrancelha ilimitados por R$ 104,99/mês)'
+        : 'Fresh Club GT (Corte ilimitado por R$ 74,99/mês)';
+
+    return {
+      ...p,
+      daysSinceLastVisit,
+      daysSinceCosmetic,
+      habitServices,
+      suggestedAddOn,
+      crossSellReason,
+      counterTipHTML,
+      isInactive,
+      isUrgentInactive,
+      needsCosmeticRestock,
+      isPlanCandidate,
+      recommendedPlanName
+    };
+  });
+
+  updatePosVendaCounters();
+}
+
+// ─── Sincronização com Google Sheets (Envio + Leitura + Fila Offline) ───
+async function sendRecordToSheets(record) {
+  if (!isSheetsConfigured()) {
+    return { ok: true, simulated: true };
+  }
+
+  const response = await fetch(CONFIG.googleSheetsWebAppUrl, {
+    method: 'POST',
+    redirect: 'follow',
+    // text/plain evita preflight OPTIONS (CORS) no Google Apps Script permitindo ler o JSON real de retorno!
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({
+      action: 'register',
+      token: CONFIG.sheetsSecretToken || '',
+      record
+    })
+  });
+
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status}`);
+  }
+  const data = await response.json();
+  if (!data.ok) {
+    throw new Error(data.error || 'Erro retornado pela planilha');
+  }
+  return data;
+}
+
+async function fetchRecordsFromSheets() {
+  if (!isSheetsConfigured()) {
+    updateSyncIndicator();
+    return;
+  }
+
+  const dot = document.getElementById('sync-dot');
+  const label = document.getElementById('sync-label');
+  if (dot) dot.className = 'sync-dot is-pending';
+  if (label) label.textContent = 'SINCRONIZANDO...';
+
+  try {
+    await flushOfflineQueue();
+
+    const url = new URL(CONFIG.googleSheetsWebAppUrl);
+    url.searchParams.set('action', 'list');
+    url.searchParams.set('token', CONFIG.sheetsSecretToken || '');
+
+    const res = await fetch(url.toString(), { method: 'GET', redirect: 'follow' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+
+    if (data.ok && Array.isArray(data.records)) {
+      // Mescla com qualquer item ainda pendente na fila offline
+      const pendingIds = new Set(state.offlineQueue.map((q) => q.id));
+      const merged = [...data.records, ...state.offlineQueue.filter((q) => pendingIds.has(q.id))];
+      state.records = merged;
+      saveLocalRecords();
+      rebuildClientIntelligence();
+      updateTodayCounter();
+      if (state.activeTab === 'posvenda') renderPosVenda();
+    }
+  } catch (err) {
+    console.warn('Falha ao buscar histórico da planilha (usando cache local):', err);
+  } finally {
+    updateSyncIndicator();
+  }
+}
+
+async function flushOfflineQueue() {
+  if (!isSheetsConfigured() || state.offlineQueue.length === 0 || !navigator.onLine) return;
+
+  const remaining = [];
+  for (const item of state.offlineQueue) {
+    try {
+      await sendRecordToSheets(item);
+    } catch {
+      remaining.push(item);
+    }
+  }
+  state.offlineQueue = remaining;
+  saveOfflineQueue();
+}
+
+function updateSyncIndicator() {
+  const dot = document.getElementById('sync-dot');
+  const label = document.getElementById('sync-label');
+  const queueInfo = document.getElementById('offline-queue-info');
+  if (!dot || !label) return;
+
+  if (!isSheetsConfigured()) {
+    dot.className = 'sync-dot is-demo';
+    label.textContent = 'MODO LOCAL (SHEETS PENDENTE)';
+    if (queueInfo) queueInfo.hidden = true;
+    return;
+  }
+
+  if (state.offlineQueue.length > 0) {
+    dot.className = 'sync-dot is-pending';
+    label.textContent = `${state.offlineQueue.length} PENDENTE(S) P/ ENVIAR`;
+    if (queueInfo) {
+      queueInfo.hidden = false;
+      queueInfo.textContent = `${state.offlineQueue.length} registro(s) aguardando conexão para subir ao Google Sheets.`;
+    }
+  } else {
+    dot.className = 'sync-dot';
+    label.textContent = 'GOOGLE SHEETS CONECTADO';
+    if (queueInfo) queueInfo.hidden = true;
+  }
+}
+
+// ─── Navegação de Telas (Login -> Unidade -> Painel) ───
+function showScreen(screenName) {
+  document.getElementById('view-login').hidden = screenName !== 'login';
+  document.getElementById('view-unit').hidden = screenName !== 'unit';
+  document.getElementById('view-workspace').hidden = screenName !== 'workspace';
+}
+
+function showAuthError(msg) {
+  const box = document.getElementById('auth-error');
+  if (!msg) {
+    box.hidden = true;
+    box.textContent = '';
+    return;
+  }
+  box.textContent = msg;
+  box.hidden = false;
+}
+
+function onAuthenticated(userObj, isDemo = false) {
+  state.user = userObj;
+  state.isDemoAuth = isDemo;
+  showAuthError('');
+
+  renderUnitSelector();
+
+  const savedUnitId = sessionStorage.getItem(STORAGE_KEYS.ACTIVE_UNIT);
+  const foundUnit = (CONFIG.units || []).find((u) => u.id === savedUnitId);
+
+  if (foundUnit) {
+    selectUnit(foundUnit.id);
+  } else {
+    showScreen('unit');
+  }
+
+  fetchRecordsFromSheets();
+}
+
+async function handleLogout() {
+  sessionStorage.removeItem(STORAGE_KEYS.ACTIVE_UNIT);
+  sessionStorage.removeItem(STORAGE_KEYS.DEMO_SESSION);
+  state.user = null;
+  state.activeUnit = null;
+
+  if (state.firebaseAuth) {
+    const { signOut } = await import('https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js');
+    await signOut(state.firebaseAuth);
+  }
+  showScreen('login');
+}
+
+// ─── Inicialização do Firebase Auth ───
+async function initAuth() {
+  const demoBanner = document.getElementById('demo-banner');
+
+  if (!isFirebaseConfigured()) {
+    demoBanner.hidden = false;
+    if (sessionStorage.getItem(STORAGE_KEYS.DEMO_SESSION) === '1') {
+      onAuthenticated({ email: CONFIG.allowedEmails?.[0] || 'recepcao@gtbarbearia.com' }, true);
+    } else {
+      showScreen('login');
+    }
+    return;
+  }
+
+  demoBanner.hidden = true;
+
+  try {
+    const { initializeApp } = await import('https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js');
+    const {
+      getAuth,
+      onAuthStateChanged,
+      signOut
+    } = await import('https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js');
+
+    const app = initializeApp(CONFIG.firebaseConfig);
+    const auth = getAuth(app);
+    state.firebaseAuth = auth;
+
+    onAuthStateChanged(auth, async (user) => {
+      if (!user) {
+        showScreen('login');
+        return;
+      }
+
+      if (!isEmailAllowed(user.email)) {
+        await signOut(auth);
+        showAuthError(
+          `Acesso bloqueado: a conta "${user.email}" não está autorizada. Utilize exclusivamente o login oficial da GT Barbearia.`
+        );
+        showScreen('login');
+        return;
+      }
+
+      onAuthenticated(user, false);
+    });
+  } catch (err) {
+    console.error('Erro ao iniciar Firebase:', err);
+    showAuthError('Erro ao carregar configuração do Firebase. Verifique os dados em recepcao/config.js.');
+    showScreen('login');
+  }
+}
+
+// ─── Tela 2: Seleção de Unidade ───
+function renderUnitSelector() {
+  const grid = document.getElementById('unit-cards-grid');
+  grid.innerHTML = '';
+
+  for (const unit of CONFIG.units || []) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'unit-card';
+    btn.innerHTML = `
+      <span class="unit-card__badge">${escapeHTML(unit.badge)} • RECEPÇÃO</span>
+      <strong class="unit-card__title">${escapeHTML(unit.name.toUpperCase())}</strong>
+      <span class="unit-card__address">${escapeHTML(unit.address)}</span>
+      <span class="unit-card__cta">
+        <span>ACESSAR UNIDADE</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M5 12h14M13 6l6 6-6 6" />
+        </svg>
+      </span>
+    `;
+    btn.addEventListener('click', () => selectUnit(unit.id));
+    grid.appendChild(btn);
+  }
+}
+
+function selectUnit(unitId) {
+  const unit = (CONFIG.units || []).find((u) => u.id === unitId);
+  if (!unit) return;
+
+  state.activeUnit = unit;
+  sessionStorage.setItem(STORAGE_KEYS.ACTIVE_UNIT, unit.id);
+
+  document.getElementById('active-unit-name').textContent = unit.shortName;
+  document.getElementById('form-unit-eyebrow').textContent = `UNIDADE ${unit.name.toUpperCase()}`;
+  document.getElementById('posvenda-unit-filter').value = unit.id;
+
+  updatePosVendaCounters();
+  updateTodayCounter();
+  updateSyncIndicator();
+  resetAttendanceForm(false);
+  switchTab('register');
+  showScreen('workspace');
+}
+
+function updateTodayCounter() {
+  if (!state.activeUnit) return;
+  const today = getTodayISO();
+  const count = state.records.filter(
+    (r) => r.unitId === state.activeUnit.id && r.date === today
+  ).length;
+  document.getElementById('today-counter').textContent = `${count} HOJE`;
+}
+
+// ─── Alternância entre REGISTRAR e PÓS-VENDA ───
+function switchTab(tabName) {
+  state.activeTab = tabName;
+  document.getElementById('tab-register').hidden = tabName !== 'register';
+  document.getElementById('tab-posvenda').hidden = tabName !== 'posvenda';
+
+  document.getElementById('tab-trigger-register').classList.toggle('is-active', tabName === 'register');
+  document.getElementById('tab-trigger-posvenda').classList.toggle('is-active', tabName === 'posvenda');
+
+  if (tabName === 'posvenda') {
+    renderPosVenda();
+  } else {
+    document.getElementById('client-name').focus();
+  }
+}
+
+// ─── Linhas Dinâmicas de Serviços (+) e Cosméticos (Opcional) ───
+function createDynamicRow({ options, placeholder, selectedValue = '', allowRemove = false, onChange }) {
+  const wrapper = document.createElement('div');
+  wrapper.className = 'dynamic-row';
+
+  const mainRow = document.createElement('div');
+  mainRow.className = 'dynamic-row__main';
+
+  const select = document.createElement('select');
+  select.className = 'field__input dynamic-select';
+
+  const emptyOpt = document.createElement('option');
+  emptyOpt.value = '';
+  emptyOpt.textContent = placeholder;
+  select.appendChild(emptyOpt);
+
+  for (const item of options) {
+    const opt = document.createElement('option');
+    opt.value = item;
+    opt.textContent = item;
+    if (item === selectedValue) opt.selected = true;
+    select.appendChild(opt);
+  }
+
+  const customInput = document.createElement('input');
+  customInput.type = 'text';
+  customInput.className = 'field__input dynamic-custom-input';
+  customInput.placeholder = 'Especifique qual...';
+  customInput.hidden = true;
+
+  select.addEventListener('change', () => {
+    const isOther = select.value === 'Outro';
+    customInput.hidden = !isOther;
+    if (isOther) customInput.focus();
+    if (onChange) onChange(select.value);
+  });
+
+  mainRow.appendChild(select);
+
+  if (allowRemove) {
+    const removeBtn = document.createElement('button');
+    removeBtn.type = 'button';
+    removeBtn.className = 'btn-remove-row';
+    removeBtn.title = 'Remover item';
+    removeBtn.setAttribute('aria-label', 'Remover item');
+    removeBtn.innerHTML = '&times;';
+    removeBtn.addEventListener('click', () => {
+      wrapper.remove();
+      if (onChange) onChange('');
+    });
+    mainRow.appendChild(removeBtn);
+  }
+
+  wrapper.appendChild(mainRow);
+  wrapper.appendChild(customInput);
+  return wrapper;
+}
+
+function addServiceRow(initialValue = '') {
+  const list = document.getElementById('services-list');
+  const allowRemove = list.children.length > 0;
+  const row = createDynamicRow({
+    options: CONFIG.services || [],
+    placeholder: 'Selecione o serviço realizado...',
+    selectedValue: initialValue,
+    allowRemove
+  });
+  list.appendChild(row);
+}
+
+function addCosmeticRow(initialValue = '') {
+  const list = document.getElementById('cosmetics-list');
+  const allowRemove = list.children.length > 0;
+  const row = createDynamicRow({
+    options: CONFIG.cosmetics || [],
+    placeholder: 'Nenhum cosmético adquirido (opcional)',
+    selectedValue: initialValue,
+    allowRemove,
+    onChange: updateAddCosmeticVisibility
+  });
+  list.appendChild(row);
+  updateAddCosmeticVisibility();
+}
+
+function updateAddCosmeticVisibility() {
+  const selects = [...document.querySelectorAll('#cosmetics-list .dynamic-select')];
+  const anyChosen = selects.some((s) => s.value !== '');
+  document.getElementById('btn-add-cosmetic').hidden = !anyChosen;
+}
+
+function collectDynamicValues(containerSelector) {
+  const rows = [...document.querySelectorAll(`${containerSelector} .dynamic-row`)];
+  const values = [];
+  for (const row of rows) {
+    const sel = row.querySelector('.dynamic-select');
+    const custom = row.querySelector('.dynamic-custom-input');
+    if (!sel || !sel.value) continue;
+    if (sel.value === 'Outro') {
+      const txt = (custom?.value || '').trim();
+      if (txt) values.push(txt);
+    } else {
+      values.push(sel.value);
+    }
+  }
+  return values;
+}
+
+function updatePlanToggleUI() {
+  const isPlan = document.getElementById('is-plan-client').checked;
+  const phoneInput = document.getElementById('client-phone');
+  const phoneTag = document.getElementById('phone-req-tag');
+
+  phoneInput.required = !isPlan;
+  if (isPlan) {
+    phoneTag.textContent = 'OPCIONAL (PLANO)';
+    phoneTag.classList.add('field__req--muted');
+    phoneInput.placeholder = '(34) 99999-9999 (opcional)';
+  } else {
+    phoneTag.textContent = 'OBRIGATÓRIO';
+    phoneTag.classList.remove('field__req--muted');
+    phoneInput.placeholder = '(34) 99999-9999';
+  }
+}
+
+function resetAttendanceForm(keepFeedback = true) {
+  const form = document.getElementById('attendance-form');
+  form.reset();
+
+  document.getElementById('visit-date').value = getTodayISO();
+  document.getElementById('is-plan-client').checked = false;
+  updatePlanToggleUI();
+
+  document.getElementById('services-list').innerHTML = '';
+  addServiceRow('');
+
+  document.getElementById('cosmetics-list').innerHTML = '';
+  addCosmeticRow('');
+
+  document.getElementById('client-suggestions').hidden = true;
+  document.getElementById('counter-tip').hidden = true;
+  document.getElementById('form-error').hidden = true;
+
+  if (!keepFeedback) {
+    document.getElementById('register-feedback').hidden = true;
+  }
+}
+
+// ─── Autocomplete de Cliente + Dica de Balcão ───
+function updateCounterTipForMatch(profile) {
+  const tipBox = document.getElementById('counter-tip');
+  const tipText = document.getElementById('counter-tip-text');
+  if (!profile || !profile.counterTipHTML) {
+    tipBox.hidden = true;
+    return;
+  }
+  tipText.innerHTML = profile.counterTipHTML;
+  tipBox.hidden = false;
+}
+
+function handleClientNameInput() {
+  const nameInput = document.getElementById('client-name');
+  const listEl = document.getElementById('client-suggestions');
+  const query = normalizeText(nameInput.value);
+
+  if (query.length < 2) {
+    listEl.hidden = true;
+    document.getElementById('counter-tip').hidden = true;
+    return;
+  }
+
+  const digitsQuery = onlyDigits(nameInput.value);
+  const matches = state.clientProfiles
+    .filter(
+      (p) =>
+        normalizeText(p.clientName).includes(query) ||
+        (digitsQuery.length >= 3 && p.phoneDigits.includes(digitsQuery))
+    )
+    .slice(0, 5);
+
+  if (matches.length === 0) {
+    listEl.hidden = true;
+    document.getElementById('counter-tip').hidden = true;
+    return;
+  }
+
+  // Se digitou exatamente o nome de alguém que já existe, mostra a dica mesmo sem clicar
+  const exact = matches.find((p) => normalizeText(p.clientName) === query);
+  updateCounterTipForMatch(exact || null);
+
+  listEl.innerHTML = '';
+  for (const profile of matches) {
+    const li = document.createElement('li');
+    li.className = 'suggestion-item';
+    li.setAttribute('role', 'option');
+    li.innerHTML = `
+      <span class="suggestion-item__name">${escapeHTML(profile.clientName)}</span>
+      <span class="suggestion-item__meta">${escapeHTML(profile.phone || 'Cliente Plano')} • ${profile.totalVisits} visita(s)</span>
+    `;
+    li.addEventListener('mousedown', (e) => {
+      e.preventDefault(); // Evita perder o foco antes do preenchimento
+      applyClientSuggestion(profile);
+    });
+    listEl.appendChild(li);
+  }
+  listEl.hidden = false;
+}
+
+function applyClientSuggestion(profile) {
+  document.getElementById('client-name').value = profile.clientName;
+  if (profile.phone) {
+    document.getElementById('client-phone').value = formatPhoneBR(profile.phone);
+  }
+  if (profile.isPlanClient) {
+    document.getElementById('is-plan-client').checked = true;
+    updatePlanToggleUI();
+  }
+  document.getElementById('client-suggestions').hidden = true;
+  updateCounterTipForMatch(profile);
+}
+
+// ─── Submissão do Atendimento ───
+async function handleAttendanceSubmit(e) {
+  e.preventDefault();
+  const errorBox = document.getElementById('form-error');
+  errorBox.hidden = true;
+
+  const clientName = document.getElementById('client-name').value.trim();
+  const isPlanClient = document.getElementById('is-plan-client').checked;
+  const phoneRaw = document.getElementById('client-phone').value.trim();
+  const phoneDigits = onlyDigits(phoneRaw);
+  const visitDate = document.getElementById('visit-date').value || getTodayISO();
+  const services = collectDynamicValues('#services-list');
+  const cosmetics = collectDynamicValues('#cosmetics-list');
+
+  if (!clientName) {
+    errorBox.textContent = 'Informe o nome do cliente.';
+    errorBox.hidden = false;
+    document.getElementById('client-name').focus();
+    return;
+  }
+
+  if (!isPlanClient && phoneDigits.length < 10) {
+    errorBox.textContent = 'Informe o número de celular com DDD (ou marque Cliente do Plano).';
+    errorBox.hidden = false;
+    document.getElementById('client-phone').focus();
+    return;
+  }
+
+  if (services.length === 0) {
+    errorBox.textContent = 'Selecione pelo menos um serviço adquirido pelo cliente.';
+    errorBox.hidden = false;
+    return;
+  }
+
+  // Checa se escolheu "Outro" mas deixou o texto em branco
+  const pendingOtherService = [...document.querySelectorAll('#services-list .dynamic-row')].some(
+    (r) => r.querySelector('.dynamic-select')?.value === 'Outro' && !r.querySelector('.dynamic-custom-input')?.value.trim()
+  );
+  if (pendingOtherService) {
+    errorBox.textContent = 'Você selecionou "Outro" em serviço — digite qual foi o serviço realizado.';
+    errorBox.hidden = false;
+    return;
+  }
+
+  const submitBtn = document.getElementById('btn-submit-attendance');
+  const submitLabel = document.getElementById('btn-submit-label');
+  submitBtn.disabled = true;
+  submitLabel.textContent = 'SALVANDO NA PLANILHA...';
+
+  const record = {
+    id: `gt-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    createdAt: new Date().toISOString(),
+    date: visitDate,
+    dateBR: formatISOToBR(visitDate),
+    unitId: state.activeUnit.id,
+    unitName: state.activeUnit.name,
+    clientName,
+    phone: phoneDigits ? formatPhoneBR(phoneDigits) : '',
+    phoneDigits,
+    isPlanClient,
+    services,
+    servicesText: services.join(', '),
+    cosmetics,
+    cosmeticsText: cosmetics.join(', '),
+    registeredBy: state.user?.email || 'recepcao'
+  };
+
+  let savedOffline = false;
+
+  try {
+    await sendRecordToSheets(record);
+  } catch (err) {
+    console.warn('Sem resposta imediata do Google Sheets — guardando na fila segura:', err);
+    savedOffline = true;
+    state.offlineQueue.push(record);
+    saveOfflineQueue();
+  }
+
+  state.records.push(record);
+  saveLocalRecords();
+  rebuildClientIntelligence();
+  updateTodayCounter();
+  updateSyncIndicator();
+
+  // Mostra confirmação clara e já deixa limpo para o próximo atendimento
+  const banner = document.getElementById('register-feedback');
+  const titleEl = document.getElementById('feedback-title');
+  const detailEl = document.getElementById('feedback-detail');
+
+  banner.classList.toggle('is-offline', savedOffline);
+  if (savedOffline) {
+    titleEl.textContent = `Atendimento de ${clientName} salvo com segurança!`;
+    detailEl.textContent = 'Oscilação na internet: guardado na fila local e enviará ao Google Sheets automaticamente.';
+  } else if (!isSheetsConfigured()) {
+    titleEl.textContent = `Atendimento de ${clientName} registrado!`;
+    detailEl.textContent = `${services.join(' + ')} • Pronto para o próximo cliente (conecte a URL do Sheets em config.js para gravar na nuvem).`;
+  } else {
+    titleEl.textContent = `Atendimento de ${clientName} registrado no Google Sheets!`;
+    detailEl.textContent = `${services.join(' + ')}${cosmetics.length ? ` • Cosmético: ${cosmetics.join(', ')}` : ''} • Pronto para registrar o próximo.`;
+  }
+  banner.hidden = false;
+
+  submitBtn.disabled = false;
+  submitLabel.textContent = 'REGISTRAR ATENDIMENTO';
+
+  resetAttendanceForm(true);
+  document.getElementById('client-name').focus();
+}
+
+// ─── Renderização da Aba de Pós-Venda & Geração de Mensagens WhatsApp ───
+function buildWhatsAppLink(phoneDigits, message) {
+  if (!phoneDigits || phoneDigits.length < 10) return null;
+  const fullPhone = phoneDigits.startsWith('55') ? phoneDigits : `55${phoneDigits}`;
+  return `https://wa.me/${fullPhone}?text=${encodeURIComponent(message)}`;
+}
+
+function getFirstName(fullName) {
+  return String(fullName || '').trim().split(/\s+/)[0] || 'amigo';
+}
+
+function updatePosVendaCounters() {
+  const unitFilter = document.getElementById('posvenda-unit-filter')?.value || state.activeUnit?.id || 'all';
+  const list = state.clientProfiles.filter((p) => unitFilter === 'all' || p.lastUnitId === unitFilter);
+
+  const crossCount = list.filter((p) => Boolean(p.suggestedAddOn) && p.phoneDigits.length >= 10).length;
+  const inactiveCount = list.filter((p) => p.isInactive && p.phoneDigits.length >= 10).length;
+  const upsellCount = list.filter((p) => (p.needsCosmeticRestock || p.isPlanCandidate) && p.phoneDigits.length >= 10).length;
+
+  const setTxt = (id, n) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = String(n);
+  };
+  setTxt('count-crosssell', crossCount);
+  setTxt('count-inactive', inactiveCount);
+  setTxt('count-upsell', upsellCount);
+
+  const totalActionable = crossCount + inactiveCount + upsellCount;
+  const badge = document.getElementById('posvenda-badge');
+  if (badge) {
+    badge.textContent = String(totalActionable);
+    badge.hidden = totalActionable === 0;
+  }
+}
+
+function renderPosVenda() {
+  updatePosVendaCounters();
+
+  const unitFilter = document.getElementById('posvenda-unit-filter').value;
+  const searchQuery = normalizeText(document.getElementById('posvenda-search').value);
+  const benefit = (document.getElementById('discount-offer-input').value || '20% OFF').trim();
+  const container = document.getElementById('posvenda-list');
+
+  let filtered = state.clientProfiles.filter((p) => {
+    if (unitFilter !== 'all' && p.lastUnitId !== unitFilter) return false;
+    if (searchQuery) {
+      const matchName = normalizeText(p.clientName).includes(searchQuery);
+      const matchPhone = p.phoneDigits.includes(onlyDigits(searchQuery));
+      if (!matchName && !matchPhone) return false;
+    }
+    if (state.activeStrategy === 'crosssell') {
+      return Boolean(p.suggestedAddOn);
+    }
+    if (state.activeStrategy === 'inactive') {
+      return p.isInactive;
+    }
+    return p.needsCosmeticRestock || p.isPlanCandidate;
+  });
+
+  // Ordenação inteligente por impacto financeiro
+  if (state.activeStrategy === 'inactive') {
+    filtered.sort((a, b) => b.daysSinceLastVisit - a.daysSinceLastVisit);
+  } else {
+    filtered.sort((a, b) => b.totalVisits - a.totalVisits);
+  }
+
+  container.innerHTML = '';
+
+  if (filtered.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'empty-state';
+    empty.textContent = 'Nenhum cliente nesta lista com os filtros atuais.';
+    container.appendChild(empty);
+  } else {
+    for (const p of filtered) {
+      const firstName = getFirstName(p.clientName);
+      const unitLabel = p.lastUnitName ? `GT Barbearia (${p.lastUnitName})` : 'GT Barbearia';
+
+      let badgeHTML = '';
+      let habitLine = '';
+      let recLine = '';
+      let waMessage = '';
+      let ctaText = 'CHAMAR NO WHATSAPP';
+
+      if (state.activeStrategy === 'crosssell') {
+        badgeHTML = `<span class="pill pill--orange">${p.totalVisits} VISITAS</span>`;
+        habitLine = `Costuma adquirir: ${p.habitServices.join(' + ')} • Última ida: ${formatISOToBR(p.lastVisitDate)}`;
+        recLine = `Oferta cirúrgica: <strong>${escapeHTML(p.suggestedAddOn)} com ${escapeHTML(benefit)}</strong> (não dar desconto em ${escapeHTML(p.habitServices[0] || 'Corte')})`;
+        ctaText = `OFERECER ${p.suggestedAddOn.toUpperCase()}`;
+        waMessage = `Fala ${firstName}, tudo certo? Aqui é da ${unitLabel}! Vi que você sempre manda ${p.habitServices.join(' e ')} com a gente. Na sua próxima vinda, separei ${benefit} exclusivo pra você experimentar ${p.suggestedAddOn} junto! Bora deixar agendado?`;
+      } else if (state.activeStrategy === 'inactive') {
+        const pillClass = p.isUrgentInactive ? 'pill pill--danger' : 'pill pill--orange';
+        badgeHTML = `<span class="${pillClass}">${p.daysSinceLastVisit} DIAS SEM VIR</span>`;
+        habitLine = `Último atendimento em ${formatISOToBR(p.lastVisitDate)}: ${(p.lastServices || []).join(', ')}`;
+        const bonusPart = p.suggestedAddOn
+          ? `Aproveite p/ oferecer <strong>${escapeHTML(p.suggestedAddOn)} (${escapeHTML(benefit)})</strong> na volta`
+          : 'Convidar para renovar o visual antes do fim de semana';
+        recLine = bonusPart;
+        ctaText = 'REATIVAR CLIENTE';
+        waMessage = p.suggestedAddOn
+          ? `Fala ${firstName}, beleza? Aqui é da ${unitLabel}! Já faz ${p.daysSinceLastVisit} dias do seu último trato no visual. Bora agendar seu horário essa semana? Inclusive liberei ${benefit} em ${p.suggestedAddOn} pra você conhecer!`
+          : `Fala ${firstName}, tudo certo? Aqui é da ${unitLabel}! Passando pra lembrar que já faz ${p.daysSinceLastVisit} dias da sua última visita. Quer garantir seu horário pra essa semana?`;
+      } else {
+        if (p.needsCosmeticRestock) {
+          badgeHTML = `<span class="pill pill--orange">COSMÉTICO HÁ ${p.daysSinceCosmetic} DIAS</span>`;
+          habitLine = `Levou "${p.lastCosmeticName}" em ${formatISOToBR(p.lastCosmeticDate)}`;
+          recLine = `Potinho chegando ao fim: oferecer reposição de <strong>${escapeHTML(p.lastCosmeticName)}</strong>`;
+          ctaText = 'OFERECER REPOSIÇÃO';
+          waMessage = `Fala ${firstName}, tudo tranquilo? Aqui é da ${unitLabel}! Como já faz uns ${p.daysSinceCosmetic} dias que você levou ${p.lastCosmeticName}, imagino que já esteja chegando no fim. Quer que eu deixe uma unidade reservada pra sua próxima vinda?`;
+        } else {
+          badgeHTML = `<span class="pill pill--orange">${p.visitsLast45Days}X EM 45 DIAS</span>`;
+          habitLine = `Cliente avulso frequente (${p.habitServices.join(' + ')})`;
+          recLine = `Travar receita recorrente: apresentar <strong>${escapeHTML(p.recommendedPlanName)}</strong>`;
+          ctaText = 'APRESENTAR CLUB GT';
+          waMessage = `Fala ${firstName}! Aqui é da ${unitLabel}. Como você está sempre mantendo o visual alinhado com a gente, o ${p.recommendedPlanName} compensa demais pro seu perfil — você corta quantas vezes quiser no mês economizando. Quer que te explique rapidinho como ativar?`;
+        }
+      }
+
+      const waLink = buildWhatsAppLink(p.phoneDigits, waMessage);
+      const row = document.createElement('article');
+      row.className = `client-row${state.activeStrategy === 'inactive' && p.isUrgentInactive ? ' client-row--urgent' : ''}`;
+      row.innerHTML = `
+        <div class="client-row__info">
+          <div class="client-row__top">
+            <strong class="client-row__name">${escapeHTML(p.clientName)}</strong>
+            ${badgeHTML}
+            <span class="pill">${escapeHTML(p.lastUnitName || '')}</span>
+          </div>
+          <p class="client-row__habit">${escapeHTML(habitLine)}</p>
+          <p class="client-row__recommendation">${recLine}</p>
+        </div>
+        <div class="client-row__actions">
+          ${
+            waLink
+              ? `<a href="${waLink}" target="_blank" rel="noopener noreferrer" class="btn btn--primary btn--compact">
+                  <span>${escapeHTML(ctaText)}</span>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M6 18L18 6M6 6h12v12" />
+                  </svg>
+                </a>`
+              : `<span class="pill">SEM CELULAR CADASTRADO</span>`
+          }
+        </div>
+      `;
+      container.appendChild(row);
+    }
+  }
+
+  renderRecentRecords();
+}
+
+function renderRecentRecords() {
+  const box = document.getElementById('recent-records-list');
+  const recent = [...state.records]
+    .sort((a, b) => (b.createdAt || b.date || '').localeCompare(a.createdAt || a.date || ''))
+    .slice(0, 6);
+
+  box.innerHTML = '';
+  for (const r of recent) {
+    const div = document.createElement('div');
+    div.className = 'recent-item';
+    div.innerHTML = `
+      <div class="recent-item__top">
+        <span>${escapeHTML(r.clientName)}${r.isPlanClient ? ' (Plano)' : ''}</span>
+        <span>${escapeHTML(formatISOToBR(r.date))}</span>
+      </div>
+      <div class="recent-item__sub">
+        ${escapeHTML(r.unitName || '')} • ${escapeHTML((r.services || []).join(', '))}${
+          r.cosmetics && r.cosmetics.length ? ` + ${escapeHTML(r.cosmetics.join(', '))}` : ''
+        }
+      </div>
+    `;
+    box.appendChild(div);
+  }
+}
+
+// ─── Eventos da Interface ───
+function bindEvents() {
+  // Login com Email e Senha
+  document.getElementById('login-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    showAuthError('');
+
+    if (!isFirebaseConfigured()) {
+      showAuthError(
+        'Para login real, cole o firebaseConfig do seu projeto em recepcao/config.js — ou clique abaixo em "Testar Sistema Agora (Modo Demo)".'
+      );
+      return;
+    }
+
+    const email = document.getElementById('login-email').value.trim();
+    const password = document.getElementById('login-password').value;
+
+    if (!email || !password) {
+      showAuthError('Preencha o e-mail da barbearia e a senha.');
+      return;
+    }
+
+    if (!isEmailAllowed(email)) {
+      showAuthError('Este e-mail não faz parte das contas autorizadas da GT Barbearia.');
+      return;
+    }
+
+    const btn = document.getElementById('btn-login-email');
+    btn.disabled = true;
+    try {
+      const { signInWithEmailAndPassword } = await import(
+        'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js'
+      );
+      await signInWithEmailAndPassword(state.firebaseAuth, email, password);
+    } catch (err) {
+      console.error(err);
+      showAuthError('E-mail ou senha incorretos.');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // Login com Google
+  document.getElementById('btn-login-google').addEventListener('click', async () => {
+    showAuthError('');
+    if (!isFirebaseConfigured()) {
+      showAuthError(
+        'Cole as chaves do seu Firebase em recepcao/config.js para ativar o Login Google, ou use o botão de Modo Demo abaixo.'
+      );
+      return;
+    }
+
+    try {
+      const { GoogleAuthProvider, signInWithPopup } = await import(
+        'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js'
+      );
+      const provider = new GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: 'select_account' });
+      await signInWithPopup(state.firebaseAuth, provider);
+    } catch (err) {
+      if (err?.code !== 'auth/popup-closed-by-user') {
+        showAuthError('Não foi possível autenticar com o Google.');
+      }
+    }
+  });
+
+  // Botão Modo Demo (só existe quando o Firebase ainda não foi configurado)
+  document.getElementById('btn-login-demo').addEventListener('click', () => {
+    if (isFirebaseConfigured()) return;
+    sessionStorage.setItem(STORAGE_KEYS.DEMO_SESSION, '1');
+    onAuthenticated({ email: CONFIG.allowedEmails?.[0] || 'recepcao@gtbarbearia.com' }, true);
+  });
+
+  // Logout & Trocar unidade
+  document.getElementById('btn-logout-unit').addEventListener('click', handleLogout);
+  document.getElementById('btn-logout-main').addEventListener('click', handleLogout);
+  document.getElementById('btn-switch-unit').addEventListener('click', () => {
+    showScreen('unit');
+  });
+
+  // Abas principais (Registrar / Pós-Venda)
+  document.querySelectorAll('.tab-btn').forEach((btn) => {
+    btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+  });
+
+  // Campos do formulário
+  document.getElementById('is-plan-client').addEventListener('change', updatePlanToggleUI);
+
+  const phoneInput = document.getElementById('client-phone');
+  phoneInput.addEventListener('input', () => {
+    phoneInput.value = formatPhoneBR(phoneInput.value);
+    // Se digitou um telefone já existente, puxa dica de balcão mesmo que o nome tenha variação
+    const digits = onlyDigits(phoneInput.value);
+    if (digits.length >= 10) {
+      const match = state.clientProfiles.find((p) => p.phoneDigits === digits);
+      if (match) updateCounterTipForMatch(match);
+    }
+  });
+
+  const nameInput = document.getElementById('client-name');
+  nameInput.addEventListener('input', handleClientNameInput);
+  nameInput.addEventListener('blur', () => {
+    setTimeout(() => {
+      document.getElementById('client-suggestions').hidden = true;
+    }, 150);
+  });
+
+  document.getElementById('btn-add-service').addEventListener('click', () => addServiceRow(''));
+  document.getElementById('btn-add-cosmetic').addEventListener('click', () => addCosmeticRow(''));
+
+  document.getElementById('feedback-close').addEventListener('click', () => {
+    document.getElementById('register-feedback').hidden = true;
+  });
+
+  document.getElementById('attendance-form').addEventListener('submit', handleAttendanceSubmit);
+
+  // Pós-venda filtros & estratégias
+  document.querySelectorAll('.strategy-card').forEach((card) => {
+    card.addEventListener('click', () => {
+      state.activeStrategy = card.dataset.strategy;
+      document.querySelectorAll('.strategy-card').forEach((c) =>
+        c.classList.toggle('is-active', c === card)
+      );
+      renderPosVenda();
+    });
+  });
+
+  document.getElementById('posvenda-unit-filter').addEventListener('change', renderPosVenda);
+  document.getElementById('posvenda-search').addEventListener('input', renderPosVenda);
+  document.getElementById('discount-offer-input').addEventListener('input', renderPosVenda);
+  document.getElementById('btn-refresh-sheets').addEventListener('click', fetchRecordsFromSheets);
+  document.getElementById('sync-status-btn').addEventListener('click', fetchRecordsFromSheets);
+
+  // Assim que a internet voltar na barbearia, descarrega fila pendente sozinho
+  window.addEventListener('online', () => {
+    flushOfflineQueue();
+  });
+}
+
+// ─── Boot ───
+loadLocalState();
+bindEvents();
+initAuth();

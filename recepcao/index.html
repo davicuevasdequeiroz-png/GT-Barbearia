@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="color-scheme" content="only light" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>GT Barbearia | Recepção &amp; Pós-Venda</title>
+  <link rel="icon" href="../favicon.ico" sizes="16x16 24x24 32x32 48x48 64x64" />
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg" sizes="any" />
+
+  <!-- Mesmas fontes oficiais do site GT Barbearia -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Oswald:wght@400;500;600;700&family=Inter:wght@300;400;500;600&display=swap"
+    rel="stylesheet" />
+
+  <link rel="stylesheet" href="recepcao.css" />
+</head>
+
+<body>
+  <!-- Fundo sutil com a atmosfera laranja/escura da GT -->
+  <div class="ambient-bg" aria-hidden="true"></div>
+
+  <!-- =====================================================================
+       TELA 1: LOGIN RESTRITO (FIREBASE AUTH)
+  ====================================================================== -->
+  <main id="view-login" class="screen screen--center">
+    <section class="auth-card" aria-labelledby="login-title">
+      <div class="brand-lockup">
+        <span class="gt-mark" aria-hidden="true">GT</span>
+        <div class="brand-lockup__text">
+          <span class="eyebrow">ACESSO INTERNO • RECEPÇÃO</span>
+          <h1 id="login-title" class="display-title">CONTROLE DE <span>CLIENTES.</span></h1>
+        </div>
+      </div>
+
+      <p class="muted-copy">Entre com a conta exclusiva da GT Barbearia para liberar o painel da unidade.</p>
+
+      <div id="auth-error" class="alert alert--error" role="alert" hidden></div>
+
+      <form id="login-form" class="stack-form" novalidate>
+        <div class="field">
+          <label for="login-email" class="field__label">E-MAIL DA BARBEARIA</label>
+          <input type="email" id="login-email" class="field__input" placeholder="recepcao@gtbarbearia.com"
+            autocomplete="username" required />
+        </div>
+
+        <div class="field">
+          <label for="login-password" class="field__label">SENHA</label>
+          <input type="password" id="login-password" class="field__input" placeholder="••••••••"
+            autocomplete="current-password" required />
+        </div>
+
+        <button type="submit" id="btn-login-email" class="btn btn--primary btn--full">
+          <span>ENTRAR NO SISTEMA</span>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+            stroke-linejoin="round" aria-hidden="true">
+            <path d="M5 12h14M13 6l6 6-6 6" />
+          </svg>
+        </button>
+      </form>
+
+      <div class="divider"><span>OU</span></div>
+
+      <button type="button" id="btn-login-google" class="btn btn--outline btn--full">
+        <svg class="google-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path fill="currentColor"
+            d="M21.35 11.1h-9.18v2.73h5.51c-.24 1.27-.97 2.34-2.06 3.06v2.54h3.33c1.95-1.8 3.08-4.45 3.08-7.61 0-.52-.05-1.02-.15-1.52z" />
+          <path fill="currentColor"
+            d="M12.17 21c2.78 0 5.12-.92 6.83-2.5l-3.33-2.54c-.92.62-2.1.99-3.5.99-2.69 0-4.97-1.81-5.78-4.25H2.95v2.62A10.27 10.27 0 0 0 12.17 21z" />
+          <path fill="currentColor"
+            d="M6.39 12.7a6.15 6.15 0 0 1 0-3.9V6.18H2.95a10.28 10.28 0 0 0 0 9.14l3.44-2.62z" />
+          <path fill="currentColor"
+            d="M12.17 5.55c1.51 0 2.87.52 3.94 1.54l2.95-2.95C17.28 2.48 14.95 1.5 12.17 1.5A10.27 10.27 0 0 0 2.95 6.18L6.39 8.8c.81-2.44 3.09-4.25 5.78-4.25z" />
+        </svg>
+        <span>ENTRAR COM CONTA GOOGLE DA GT</span>
+      </button>
+
+      <!-- Caixa de demonstração visível SOMENTE enquanto as chaves reais do Firebase ainda não foram coladas -->
+      <div id="demo-banner" class="demo-box" hidden>
+        <p class="demo-box__text">
+          <strong>Pré-visualização liberada:</strong> o Firebase ainda está com as chaves padrão em
+          <code>config.js</code>. Assim que você colar suas credenciais reais, este botão some automaticamente.
+        </p>
+        <button type="button" id="btn-login-demo" class="btn btn--ghost btn--full">
+          TESTAR SISTEMA AGORA (MODO DEMO)
+        </button>
+      </div>
+    </section>
+  </main>
+
+  <!-- =====================================================================
+       TELA 2: ESCOLHA DA UNIDADE (SEGISMUNDO OU GRANADA)
+  ====================================================================== -->
+  <main id="view-unit" class="screen screen--center" hidden>
+    <div class="unit-selector-shell">
+      <header class="unit-selector-header">
+        <div class="unit-selector-top">
+          <span class="gt-mark gt-mark--sm" aria-hidden="true">GT</span>
+          <button type="button" id="btn-logout-unit" class="link-action">SAIR DA CONTA</button>
+        </div>
+        <p class="eyebrow">SELECIONE A RECEPÇÃO ATIVA</p>
+        <h1 class="display-title display-title--lg">QUAL UNIDADE VOCÊ <span>ESTÁ HOJE?</span></h1>
+      </header>
+
+      <div id="unit-cards-grid" class="unit-grid">
+        <!-- Preenchido dinamicamente a partir do config.js (Segismundo e Granada) -->
+      </div>
+    </div>
+  </main>
+
+  <!-- =====================================================================
+       TELA 3: PAINEL DA UNIDADE (REGISTRO LIMPO + ABA PÓS-VENDA)
+  ====================================================================== -->
+  <div id="view-workspace" class="workspace" hidden>
+    <!-- Barra superior enxuta -->
+    <header class="topbar">
+      <div class="topbar__left">
+        <span class="gt-mark gt-mark--sm" aria-hidden="true">GT</span>
+        <div class="active-unit-pill">
+          <span class="active-unit-pill__label">UNIDADE</span>
+          <strong id="active-unit-name" class="active-unit-pill__name">Segismundo</strong>
+          <button type="button" id="btn-switch-unit" class="active-unit-pill__change"
+            title="Trocar de unidade">TROCAR</button>
+        </div>
+      </div>
+
+      <nav class="topbar__tabs" aria-label="Modo de trabalho">
+        <button type="button" class="tab-btn is-active" data-tab="register" id="tab-trigger-register">
+          REGISTRAR
+        </button>
+        <button type="button" class="tab-btn" data-tab="posvenda" id="tab-trigger-posvenda">
+          PÓS-VENDA
+          <span id="posvenda-badge" class="tab-badge" hidden>0</span>
+        </button>
+      </nav>
+
+      <div class="topbar__right">
+        <button type="button" id="sync-status-btn" class="sync-pill" title="Status de sincronização com Google Sheets">
+          <span id="sync-dot" class="sync-dot"></span>
+          <span id="sync-label">PLANILHA PRONTA</span>
+        </button>
+        <button type="button" id="btn-logout-main" class="link-action">SAIR</button>
+      </div>
+    </header>
+
+    <!-- ABA 1 (PADRÃO): FORMULÁRIO DE REGISTRO DE ATENDIMENTO -->
+    <main id="tab-register" class="workspace-main">
+      <section class="form-card" aria-labelledby="form-heading">
+        <div class="form-card__header">
+          <div>
+            <p class="eyebrow" id="form-unit-eyebrow">UNIDADE SEGISMUNDO PEREIRA</p>
+            <h1 id="form-heading" class="display-title">NOVO <span>ATENDIMENTO.</span></h1>
+          </div>
+          <span id="today-counter" class="today-pill" title="Atendimentos registrados hoje nesta unidade">0 HOJE</span>
+        </div>
+
+        <!-- Feedback imediato após registrar -->
+        <div id="register-feedback" class="feedback-banner" role="status" aria-live="polite" hidden>
+          <div class="feedback-banner__icon" aria-hidden="true">✓</div>
+          <div class="feedback-banner__body">
+            <strong id="feedback-title">Atendimento registrado com sucesso!</strong>
+            <p id="feedback-detail">Salvo no Google Sheets. Formulário pronto para o próximo cliente.</p>
+          </div>
+          <button type="button" id="feedback-close" class="feedback-banner__close" aria-label="Fechar aviso">&times;</button>
+        </div>
+
+        <form id="attendance-form" class="attendance-form" autocomplete="off" novalidate>
+          <!-- Toggle Cliente Plano -->
+          <label class="plan-toggle" for="is-plan-client">
+            <input type="checkbox" id="is-plan-client" class="plan-toggle__input" />
+            <span class="plan-toggle__box" aria-hidden="true"></span>
+            <span class="plan-toggle__copy">
+              <strong>CLIENTE DO PLANO (CLUB GT)</strong>
+              <small>Dispensa a obrigatoriedade do celular</small>
+            </span>
+          </label>
+
+          <!-- Nome do Cliente + Autocomplete inteligente -->
+          <div class="field field--autocomplete">
+            <div class="field__head">
+              <label for="client-name" class="field__label">NOME DO CLIENTE</label>
+              <span class="field__req">OBRIGATÓRIO</span>
+            </div>
+            <input type="text" id="client-name" class="field__input" placeholder="Ex.: João Silva" required />
+            <ul id="client-suggestions" class="suggestions-list" role="listbox" hidden></ul>
+
+            <!-- Dica silenciosa de balcão: só aparece se o cliente já tiver histórico! -->
+            <div id="counter-tip" class="counter-tip" hidden>
+              <span class="counter-tip__tag">DICA DE BALCÃO</span>
+              <p id="counter-tip-text" class="counter-tip__text"></p>
+            </div>
+          </div>
+
+          <!-- Celular + Data lado a lado -->
+          <div class="field-row">
+            <div class="field">
+              <div class="field__head">
+                <label for="client-phone" class="field__label">CELULAR / WHATSAPP</label>
+                <span id="phone-req-tag" class="field__req">OBRIGATÓRIO</span>
+              </div>
+              <input type="tel" id="client-phone" class="field__input" inputmode="tel"
+                placeholder="(34) 99999-9999" maxlength="16" required />
+            </div>
+
+            <div class="field">
+              <div class="field__head">
+                <label for="visit-date" class="field__label">DIA DO ATENDIMENTO</label>
+                <span class="field__req field__req--muted">HOJE</span>
+              </div>
+              <input type="date" id="visit-date" class="field__input" required />
+            </div>
+          </div>
+
+          <!-- Serviços Adquiridos (com botão +) -->
+          <div class="field">
+            <div class="field__head">
+              <label class="field__label">SERVIÇO ADQUIRIDO</label>
+              <span class="field__req">OBRIGATÓRIO</span>
+            </div>
+            <div id="services-list" class="dynamic-list">
+              <!-- Linhas de serviço geradas via JS -->
+            </div>
+            <button type="button" id="btn-add-service" class="btn-add-row">
+              <span class="btn-add-row__plus" aria-hidden="true">+</span>
+              <span>ADICIONAR MAIS UM SERVIÇO</span>
+            </button>
+          </div>
+
+          <!-- Cosmético Adquirido (Opcional) -->
+          <div class="field">
+            <div class="field__head">
+              <label class="field__label">COSMÉTICO ADQUIRIDO</label>
+              <span class="field__req field__req--muted">OPCIONAL</span>
+            </div>
+            <div id="cosmetics-list" class="dynamic-list">
+              <!-- Linha opcional de cosmético gerada via JS -->
+            </div>
+            <button type="button" id="btn-add-cosmetic" class="btn-add-row" hidden>
+              <span class="btn-add-row__plus" aria-hidden="true">+</span>
+              <span>ADICIONAR OUTRO COSMÉTICO</span>
+            </button>
+          </div>
+
+          <div id="form-error" class="alert alert--error" role="alert" hidden></div>
+
+          <button type="submit" id="btn-submit-attendance" class="btn btn--primary btn--submit">
+            <span id="btn-submit-label">REGISTRAR ATENDIMENTO</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+              stroke-linejoin="round" aria-hidden="true">
+              <path d="M5 12h14M13 6l6 6-6 6" />
+            </svg>
+          </button>
+        </form>
+      </section>
+    </main>
+
+    <!-- ABA 2: PÓS-VENDA INTELIGENTE (SEPARADA PARA NÃO POLUIR O FORMULÁRIO) -->
+    <main id="tab-posvenda" class="workspace-main workspace-main--wide" hidden>
+      <section class="posvenda-shell" aria-labelledby="posvenda-heading">
+        <div class="posvenda-header">
+          <div>
+            <p class="eyebrow">INTELIGÊNCIA DE RECEITA &amp; RETENÇÃO</p>
+            <h1 id="posvenda-heading" class="display-title">RADAR DE <span>PÓS-VENDA.</span></h1>
+          </div>
+
+          <div class="posvenda-controls">
+            <select id="posvenda-unit-filter" class="field__input field__input--compact" aria-label="Filtrar por unidade">
+              <option value="all">Todas as unidades</option>
+              <option value="segismundo">Unidade Segismundo</option>
+              <option value="granada">Unidade Granada</option>
+            </select>
+            <input type="search" id="posvenda-search" class="field__input field__input--compact"
+              placeholder="Buscar cliente ou celular..." aria-label="Buscar cliente" />
+            <button type="button" id="btn-refresh-sheets" class="btn btn--outline btn--compact">
+              ATUALIZAR DADOS
+            </button>
+          </div>
+        </div>
+
+        <!-- 3 Modos de Ação Comercial -->
+        <div class="strategy-tabs" role="tablist" aria-label="Estratégias de Pós-Venda">
+          <button type="button" class="strategy-card is-active" data-strategy="crosssell">
+            <span class="strategy-card__eyebrow">TICKET MÉDIO • EXEMPLO JOÃOZINHO</span>
+            <strong class="strategy-card__title">OFERTA INTELIGENTE <span id="count-crosssell">0</span></strong>
+            <span class="strategy-card__desc">Clientes fiéis para oferecer c/ desconto o serviço que ainda não fazem</span>
+          </button>
+
+          <button type="button" class="strategy-card" data-strategy="inactive">
+            <span class="strategy-card__eyebrow">RECUPERAÇÃO DE CICLO</span>
+            <strong class="strategy-card__title">SEM VOLTAR <span id="count-inactive">0</span></strong>
+            <span class="strategy-card__desc">Clientes com 21+ dias desde o último corte para chamar no WhatsApp</span>
+          </button>
+
+          <button type="button" class="strategy-card" data-strategy="upsell">
+            <span class="strategy-card__eyebrow">RECORRÊNCIA &amp; PRODUTOS</span>
+            <strong class="strategy-card__title">COSMÉTICOS &amp; PLANOS <span id="count-upsell">0</span></strong>
+            <span class="strategy-card__desc">Reposição de cosmético (35+ dias) ou frequentes ideais p/ Club GT</span>
+          </button>
+        </div>
+
+        <!-- Barra de ajuste rápido do benefício da mensagem de WhatsApp -->
+        <div class="offer-customizer">
+          <label for="discount-offer-input" class="offer-customizer__label">BENEFÍCIO NA MENSAGEM DE OFERTA:</label>
+          <input type="text" id="discount-offer-input" class="field__input field__input--compact"
+            value="20% OFF" aria-label="Benefício ou desconto oferecido" />
+          <span class="offer-customizer__hint">Aplicado automaticamente no texto do WhatsApp ao clicar em enviar.</span>
+        </div>
+
+        <!-- Lista de Clientes Acionáveis -->
+        <div id="posvenda-list" class="action-list">
+          <!-- Cards gerados via JS -->
+        </div>
+
+        <!-- Últimos lançamentos do dia (conferência rápida da recepção) -->
+        <div class="recent-log">
+          <div class="recent-log__head">
+            <h2 class="recent-log__title">ÚLTIMOS REGISTROS NESTE DISPOSITIVO / PLANILHA</h2>
+            <span id="offline-queue-info" class="recent-log__queue" hidden></span>
+          </div>
+          <div id="recent-records-list" class="recent-records"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="config.js"></script>
+  <script type="module" src="app.js"></script>
+</body>
+
+</html>
