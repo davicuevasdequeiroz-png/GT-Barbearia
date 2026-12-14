@@ -44,7 +44,7 @@
       <form id="login-form" class="stack-form" novalidate>
         <div class="field">
           <label for="login-email" class="field__label">E-MAIL DA BARBEARIA</label>
-          <input type="email" id="login-email" class="field__input" placeholder="recepcao@gtbarbearia.com"
+          <input type="email" id="login-email" class="field__input"
             autocomplete="username" required />
         </div>
 
@@ -62,22 +62,6 @@
           </svg>
         </button>
       </form>
-
-      <div class="divider"><span>OU</span></div>
-
-      <button type="button" id="btn-login-google" class="btn btn--outline btn--full">
-        <svg class="google-icon" viewBox="0 0 24 24" aria-hidden="true">
-          <path fill="currentColor"
-            d="M21.35 11.1h-9.18v2.73h5.51c-.24 1.27-.97 2.34-2.06 3.06v2.54h3.33c1.95-1.8 3.08-4.45 3.08-7.61 0-.52-.05-1.02-.15-1.52z" />
-          <path fill="currentColor"
-            d="M12.17 21c2.78 0 5.12-.92 6.83-2.5l-3.33-2.54c-.92.62-2.1.99-3.5.99-2.69 0-4.97-1.81-5.78-4.25H2.95v2.62A10.27 10.27 0 0 0 12.17 21z" />
-          <path fill="currentColor"
-            d="M6.39 12.7a6.15 6.15 0 0 1 0-3.9V6.18H2.95a10.28 10.28 0 0 0 0 9.14l3.44-2.62z" />
-          <path fill="currentColor"
-            d="M12.17 5.55c1.51 0 2.87.52 3.94 1.54l2.95-2.95C17.28 2.48 14.95 1.5 12.17 1.5A10.27 10.27 0 0 0 2.95 6.18L6.39 8.8c.81-2.44 3.09-4.25 5.78-4.25z" />
-        </svg>
-        <span>ENTRAR COM CONTA GOOGLE DA GT</span>
-      </button>
 
       <!-- Caixa de demonstração visível SOMENTE enquanto as chaves reais do Firebase ainda não foram coladas -->
       <div id="demo-banner" class="demo-box" hidden>
@@ -215,6 +199,17 @@
             </div>
           </div>
 
+          <!-- Barbeiro que realizou o atendimento (muda conforme a unidade) -->
+          <div class="field">
+            <div class="field__head">
+              <label for="barber-select" class="field__label">BARBEIRO</label>
+              <span class="field__req">OBRIGATÓRIO</span>
+            </div>
+            <select id="barber-select" class="field__input" required>
+              <option value="">Selecione o barbeiro...</option>
+            </select>
+          </div>
+
           <!-- Serviços Adquiridos (com botão +) -->
           <div class="field">
             <div class="field__head">
@@ -284,19 +279,16 @@
         <!-- 3 Modos de Ação Comercial -->
         <div class="strategy-tabs" role="tablist" aria-label="Estratégias de Pós-Venda">
           <button type="button" class="strategy-card is-active" data-strategy="crosssell">
-            <span class="strategy-card__eyebrow">TICKET MÉDIO • EXEMPLO JOÃOZINHO</span>
             <strong class="strategy-card__title">OFERTA INTELIGENTE <span id="count-crosssell">0</span></strong>
             <span class="strategy-card__desc">Clientes fiéis para oferecer c/ desconto o serviço que ainda não fazem</span>
           </button>
 
           <button type="button" class="strategy-card" data-strategy="inactive">
-            <span class="strategy-card__eyebrow">RECUPERAÇÃO DE CICLO</span>
             <strong class="strategy-card__title">SEM VOLTAR <span id="count-inactive">0</span></strong>
             <span class="strategy-card__desc">Clientes com 21+ dias desde o último corte para chamar no WhatsApp</span>
           </button>
 
           <button type="button" class="strategy-card" data-strategy="upsell">
-            <span class="strategy-card__eyebrow">RECORRÊNCIA &amp; PRODUTOS</span>
             <strong class="strategy-card__title">COSMÉTICOS &amp; PLANOS <span id="count-upsell">0</span></strong>
             <span class="strategy-card__desc">Reposição de cosmético (35+ dias) ou frequentes ideais p/ Club GT</span>
           </button>

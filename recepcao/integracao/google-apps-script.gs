@@ -15,24 +15,39 @@
  */
 
 const SECRET_TOKEN = 'GT_BARBEARIA_2026_SEG'; // Mesmo valor de sheetsSecretToken em recepcao/config.js
+const SPREADSHEET_ID = '1vTlcSljIux0cutRNKImEcRZ29wnnIzE0_bJFOcALXAk'; // ID direto da planilha oficial GT Barbearia
 
 const SHEETS = {
+  DASHBOARD: 'Dashboard',
   ALL: 'Atendimentos_Geral',
   SEGISMUNDO: 'Unidade_Segismundo',
   GRANADA: 'Unidade_Granada',
   RADAR: 'Radar_Pos_Venda'
 };
 
+function getSpreadsheet() {
+  if (SPREADSHEET_ID) {
+    return SpreadsheetApp.openById(SPREADSHEET_ID);
+  }
+  return SpreadsheetApp.getActiveSpreadsheet();
+}
+
 /**
- * Cria menu personalizado dentro da própria Planilha Google
+ * Cria menu personalizado dentro da própria Planilha Google.
+ * Se clicarem em "Executar" direto pelo editor do Apps Script, inicializa as abas sem erro!
  */
 function onOpen() {
-  SpreadsheetApp.getUi()
-    .createMenu('✂️ GT Barbearia')
-    .addItem(' Inicializar Abas da Planilha', 'setupSheets')
-    .addItem('🔄 Recalcular Radar de Pós-Venda Agora', 'rebuildPosVendaRadar')
-    .addItem('⏰ Ativar Atualização Diária Automática (08h)', 'installDailyTrigger')
-    .addToUi();
+  setupSheets();
+  try {
+    SpreadsheetApp.getUi()
+      .createMenu('✂️ GT Barbearia')
+      .addItem('Inicializar Abas da Planilha', 'setupSheets')
+      .addItem('🔄 Recalcular Radar de Pós-Venda Agora', 'rebuildPosVendaRadar')
+      .addItem('⏰ Ativar Atualização Diária Automática (08h)', 'installDailyTrigger')
+      .addToUi();
+  } catch (err) {
+    Logger.log('Abas criadas/verificadas com sucesso na planilha!');
+  }
 }
 
 /**
@@ -91,12 +106,13 @@ function doPost(e) {
  * Garante que todas as abas existam com cabeçalhos formatados no padrão GT
  */
 function setupSheets() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const ss = getSpreadsheet();
 
   const attendanceHeaders = [
     'ID Registro',
     'Data Atendimento',
     'Unidade',
+    'Barbeiro',
     'Nome do Cliente',
     'Celular',
     'Cliente Plano?',
@@ -104,7 +120,7 @@ function setupSheets() {
     'Qtd Serviços',
     'Cosméticos Adquiridos',
     'Registrado Por',
-    'Data/Hora Sistema'
+    'Registrado no Sistema em'
   ];
 
   ensureSheetWithHeader(ss, SHEETS.ALL, attendanceHeaders);
@@ -126,6 +142,126 @@ function setupSheets() {
     'Ação WhatsApp (1 Clique)'
   ];
   ensureSheetWithHeader(ss, SHEETS.RADAR, radarHeaders);
+  ensureExecutiveDashboard(ss);
+}
+
+/**
+ * Constrói a aba executiva "Dashboard" com fórmulas dinâmicas e gráficos nativos,
+ * usando nomenclatura executiva discreta (sem termos sensíveis explícitos).
+ */
+function ensureExecutiveDashboard(ss) {
+  let dash = ss.getSheetByName(SHEETS.DASHBOARD);
+  if (dash && dash.getLastRow() > 0) return dash;
+  if (!dash) {
+    dash = ss.insertSheet(SHEETS.DASHBOARD, 0);
+  }
+  dash.setHiddenGridlines(true);
+
+  const now = new Date();
+  const curMonth = now.getMonth() + 1;
+  const curYear = now.getFullYear();
+
+  // Título e filtro de período
+  dash.getRange('B2:K2').merge().setValue('GT BARBEARIA — PAINEL DE DESEMPENHO MENSAL')
+    .setBackground('#111111').setFontColor('#FF6A00').setFontWeight('bold').setFontSize(14);
+
+  dash.getRange('B4').setValue('Mês Referência (1-12):').setFontWeight('bold');
+  dash.getRange('C4').setValue(curMonth).setBackground('#FFF3E6').setFontWeight('bold').setHorizontalAlignment('center');
+  dash.getRange('D4').setValue('Ano Referência:').setFontWeight('bold');
+  dash.getRange('E4').setValue(curYear).setBackground('#FFF3E6').setFontWeight('bold').setHorizontalAlignment('center');
+
+  // Datas auxiliares ocultas na linha 5 para cálculo limpo de início/fim do mês atual e anterior
+  dash.getRange('C5').setFormula('=DATE(E4; C4; 1)');
+  dash.getRange('D5').setFormula('=EOMONTH(C5; 0)');
+  dash.getRange('E5').setFormula('=EDATE(C5; -1)');
+  dash.getRange('F5').setFormula('=EOMONTH(E5; 0)');
+  dash.hideRows(5);
+
+  const headers = [
+    'Profissional',
+    'Mês Anterior',
+    'Mês Atual',
+    'Evolução (%)',
+    'Atend. Avulsos',
+    'Atend. Club GT',
+    'Extras & Cosméticos',
+    'Itens / Cliente',
+    'Índice GT',
+    'Participação (%)'
+  ];
+  dash.getRange(7, 2, 1, headers.length).setValues([headers])
+    .setBackground('#111111').setFontColor('#FF6A00').setFontWeight('bold').setHorizontalAlignment('center');
+
+  const barbers = ['Carlim', 'Guilherme', 'Paulo Neto', 'Zidane', 'Eduardo'];
+  barbers.forEach(function (name, idx) {
+    const r = 8 + idx;
+    dash.getRange(r, 2).setValue(name).setFontWeight('bold');
+    // Mês Anterior
+    dash.getRange(r, 3).setFormula('=COUNTIFS(Atendimentos_Geral!$D$2:$D; $B' + r + '; Atendimentos_Geral!$B$2:$B; ">="&$E$5; Atendimentos_Geral!$B$2:$B; "<="&$F$5)');
+    // Mês Atual
+    dash.getRange(r, 4).setFormula('=COUNTIFS(Atendimentos_Geral!$D$2:$D; $B' + r + '; Atendimentos_Geral!$B$2:$B; ">="&$C$5; Atendimentos_Geral!$B$2:$B; "<="&$D$5)');
+    // Evolução (%)
+    dash.getRange(r, 5).setFormula('=IF(C' + r + '=0; IF(D' + r + '>0; 1; 0); (D' + r + '-C' + r + ')/C' + r + ')').setNumberFormat('+0.0%;-0.0%;0.0%');
+    // Atend. Avulsos
+    dash.getRange(r, 6).setFormula('=COUNTIFS(Atendimentos_Geral!$D$2:$D; $B' + r + '; Atendimentos_Geral!$G$2:$G; "Não"; Atendimentos_Geral!$B$2:$B; ">="&$C$5; Atendimentos_Geral!$B$2:$B; "<="&$D$5)');
+    // Atend. Club GT
+    dash.getRange(r, 7).setFormula('=COUNTIFS(Atendimentos_Geral!$D$2:$D; $B' + r + '; Atendimentos_Geral!$G$2:$G; "Sim"; Atendimentos_Geral!$B$2:$B; ">="&$C$5; Atendimentos_Geral!$B$2:$B; "<="&$D$5)');
+    // Extras (serviços acima de 1) + vendas de cosméticos
+    dash.getRange(r, 8).setFormula('=MAX(0; SUMIFS(Atendimentos_Geral!$I$2:$I; Atendimentos_Geral!$D$2:$D; $B' + r + '; Atendimentos_Geral!$B$2:$B; ">="&$C$5; Atendimentos_Geral!$B$2:$B; "<="&$D$5) - D' + r + ') + COUNTIFS(Atendimentos_Geral!$D$2:$D; $B' + r + '; Atendimentos_Geral!$J$2:$J; "<>"; Atendimentos_Geral!$B$2:$B; ">="&$C$5; Atendimentos_Geral!$B$2:$B; "<="&$D$5)');
+    // Média Itens / Cliente
+    dash.getRange(r, 9).setFormula('=IF(D' + r + '=0; 0; (D' + r + '+H' + r + ')/D' + r + ')').setNumberFormat('0.00');
+    // Índice GT (ponderação implícita de resultado: avulsos + extras/cosméticos + recorrência)
+    dash.getRange(r, 10).setFormula('=(F' + r + '*10)+(G' + r + '*6)+(H' + r + '*7)').setNumberFormat('#,##0');
+    // Participação (%)
+    dash.getRange(r, 11).setFormula('=IF($J$13=0; 0; J' + r + '/$J$13)').setNumberFormat('0.0%');
+  });
+
+  // Linha Total Geral (linha 13)
+  dash.getRange(13, 2).setValue('TOTAL BARBEARIA').setFontWeight('bold');
+  dash.getRange('C13').setFormula('=SUM(C8:C12)');
+  dash.getRange('D13').setFormula('=SUM(D8:D12)');
+  dash.getRange('E13').setFormula('=IF(C13=0; IF(D13>0; 1; 0); (D13-C13)/C13)').setNumberFormat('+0.0%;-0.0%;0.0%');
+  dash.getRange('F13').setFormula('=SUM(F8:F12)');
+  dash.getRange('G13').setFormula('=SUM(G8:G12)');
+  dash.getRange('H13').setFormula('=SUM(H8:H12)');
+  dash.getRange('I13').setFormula('=IF(D13=0; 0; (D13+H13)/D13)').setNumberFormat('0.00');
+  dash.getRange('J13').setFormula('=SUM(J8:J12)').setNumberFormat('#,##0');
+  dash.getRange('K13').setFormula('=IF(J13=0; 0; 1)').setNumberFormat('0.0%');
+  dash.getRange('B13:K13').setBackground('#1F1B18').setFontColor('#FFFFFF').setFontWeight('bold');
+  dash.getRange('C8:K13').setHorizontalAlignment('center');
+
+  dash.setColumnWidths(2, 10, 135);
+  dash.setColumnWidth(2, 150);
+
+  // Gráfico 1: Comparativo Mês Anterior vs Mês Atual
+  const chartVolume = dash.newChart()
+    .setChartType(Charts.ChartType.COLUMN)
+    .addRange(dash.getRange('B7:D12'))
+    .setPosition(15, 2, 0, 0)
+    .setOption('title', 'Evolução de Atendimentos por Profissional (Mês Anterior vs. Atual)')
+    .setOption('colors', ['#666666', '#FF6A00'])
+    .setOption('legend', { position: 'top' })
+    .setOption('width', 620)
+    .setOption('height', 340)
+    .build();
+  dash.insertChart(chartVolume);
+
+  // Gráfico 2: Composição Avulsos vs Club GT vs Extras & Cosméticos
+  const chartMix = dash.newChart()
+    .setChartType(Charts.ChartType.COLUMN)
+    .addRange(dash.getRange('B7:B12'))
+    .addRange(dash.getRange('F7:H12'))
+    .setPosition(15, 7, 0, 0)
+    .setOption('title', 'Composição Mensal (Avulsos, Club GT e Extras/Cosméticos)')
+    .setOption('isStacked', true)
+    .setOption('colors', ['#FF6A00', '#2B2B2B', '#FFB366'])
+    .setOption('legend', { position: 'top' })
+    .setOption('width', 620)
+    .setOption('height', 340)
+    .build();
+  dash.insertChart(chartMix);
+
+  return dash;
 }
 
 function ensureSheetWithHeader(ss, name, headers) {
@@ -133,24 +269,57 @@ function ensureSheetWithHeader(ss, name, headers) {
   if (!sheet) {
     sheet = ss.insertSheet(name);
   }
-  if (sheet.getLastRow() === 0) {
-    sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
-    const headerRange = sheet.getRange(1, 1, 1, headers.length);
-    headerRange
-      .setBackground('#111111')
-      .setFontColor('#FF6A00')
-      .setFontWeight('bold')
-      .setFontFamily('Arial');
-    sheet.setFrozenRows(1);
+  sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+  const headerRange = sheet.getRange(1, 1, 1, headers.length);
+  headerRange
+    .setBackground('#111111')
+    .setFontColor('#FF6A00')
+    .setFontWeight('bold')
+    .setFontFamily('Arial');
+  sheet.setFrozenRows(1);
+
+  // Se for aba de atendimentos e já tiver linhas, padroniza datas em DD/MM/YYYY e ordena por data
+  if (headers[1] === 'Data Atendimento' && sheet.getLastRow() > 1) {
+    normalizeAndSortAttendanceSheet(sheet);
   }
   return sheet;
+}
+
+function normalizeAndSortAttendanceSheet(sheet) {
+  const lastRow = sheet.getLastRow();
+  if (lastRow <= 1) return;
+  const dateRange = sheet.getRange(2, 2, lastRow - 1, 1);
+  const rawDates = dateRange.getValues();
+  const converted = rawDates.map(function (r) {
+    const v = r[0];
+    if (v instanceof Date) return [v];
+    const s = String(v || '').trim().slice(0, 10);
+    const parts = s.split('-').map(Number);
+    if (parts.length === 3 && parts[0] > 1900) {
+      return [new Date(parts[0], parts[1] - 1, parts[2], 12, 0, 0)];
+    }
+    return [v];
+  });
+  dateRange.setValues(converted).setNumberFormat('dd/MM/yyyy');
+  if (lastRow > 2) {
+    sheet.getRange(2, 1, lastRow - 1, 12).sort({ column: 2, ascending: false });
+  }
+}
+
+function sanitizeCell(val) {
+  const s = String(val == null ? '' : val).trim();
+  // Evita que textos começando com =, +, - ou @ sejam interpretados como fórmulas quebradas no Sheets
+  if (/^[=+\-@]/.test(s)) {
+    return "'" + s;
+  }
+  return s;
 }
 
 /**
  * Grava o atendimento na aba Geral e também na aba específica da Unidade
  */
 function appendAttendanceRecord(r) {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const ss = getSpreadsheet();
   const mainSheet = ss.getSheetByName(SHEETS.ALL);
 
   // Evita duplicidade caso a fila offline reenvie um ID já gravado
@@ -165,43 +334,60 @@ function appendAttendanceRecord(r) {
   const servicesArr = Array.isArray(r.services) ? r.services : [];
   const cosmeticsArr = Array.isArray(r.cosmetics) ? r.cosmetics : [];
 
+  // Converte YYYY-MM-DD em objeto Date real (meio-dia local) para ordenação cronológica exata e exibição DD/MM/YYYY
+  const dateStr = String(r.date || Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd')).slice(0, 10);
+  const dp = dateStr.split('-').map(Number);
+  const visitDateObj = dp.length === 3 && dp[0] > 1900 ? new Date(dp[0], dp[1] - 1, dp[2], 12, 0, 0) : new Date();
+
   const rowValues = [
-    r.id || Utilities.getUuid(),
-    r.date || Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd'),
-    r.unitName || r.unitId || '',
-    r.clientName || '',
-    r.phone || '',
+    sanitizeCell(r.id || Utilities.getUuid()),
+    visitDateObj,
+    sanitizeCell(r.unitName || r.unitId || ''),
+    sanitizeCell(r.barber || ''),
+    sanitizeCell(r.clientName || ''),
+    sanitizeCell(r.phone || ''),
     r.isPlanClient ? 'Sim' : 'Não',
-    servicesArr.join(', ') || r.servicesText || '',
+    sanitizeCell(servicesArr.join(', ') || r.servicesText || ''),
     servicesArr.length || 1,
-    cosmeticsArr.join(', ') || r.cosmeticsText || '',
-    r.registeredBy || '',
+    sanitizeCell(cosmeticsArr.join(', ') || r.cosmeticsText || ''),
+    sanitizeCell(r.registeredBy || ''),
     Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'dd/MM/yyyy HH:mm:ss')
   ];
 
-  mainSheet.appendRow(rowValues);
+  appendAndSortByDate(mainSheet, rowValues);
 
-  // Grava também na aba exclusiva da unidade correspondente
+  // Grava e ordena também na aba exclusiva da unidade correspondente
   const unitId = String(r.unitId || '').toLowerCase();
   if (unitId.indexOf('segismundo') !== -1) {
-    ss.getSheetByName(SHEETS.SEGISMUNDO).appendRow(rowValues);
+    appendAndSortByDate(ss.getSheetByName(SHEETS.SEGISMUNDO), rowValues);
   } else if (unitId.indexOf('granada') !== -1) {
-    ss.getSheetByName(SHEETS.GRANADA).appendRow(rowValues);
+    appendAndSortByDate(ss.getSheetByName(SHEETS.GRANADA), rowValues);
   }
 
   return { duplicate: false };
+}
+
+function appendAndSortByDate(sheet, rowValues) {
+  sheet.appendRow(rowValues);
+  const lastRow = sheet.getLastRow();
+  if (lastRow > 1) {
+    sheet.getRange(2, 2, lastRow - 1, 1).setNumberFormat('dd/MM/yyyy');
+    if (lastRow > 2) {
+      sheet.getRange(2, 1, lastRow - 1, 12).sort({ column: 2, ascending: false });
+    }
+  }
 }
 
 /**
  * Lê os registros da aba Geral para sincronizar com o painel da recepção
  */
 function readAllRecords() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const ss = getSpreadsheet();
   const sheet = ss.getSheetByName(SHEETS.ALL);
   const lastRow = sheet.getLastRow();
   if (lastRow <= 1) return [];
 
-  const values = sheet.getRange(2, 1, lastRow - 1, 11).getValues();
+  const values = sheet.getRange(2, 1, lastRow - 1, 12).getValues();
   const tz = Session.getScriptTimeZone();
 
   return values.map(function (row) {
@@ -214,13 +400,14 @@ function readAllRecords() {
 
     const unitName = String(row[2] || '');
     const unitId = unitName.toLowerCase().indexOf('granada') !== -1 ? 'granada' : 'segismundo';
-    const phone = String(row[4] || '');
+    const barber = String(row[3] || '');
+    const phone = String(row[5] || '');
     const phoneDigits = phone.replace(/\D/g, '');
-    const services = String(row[6] || '')
+    const services = String(row[7] || '')
       .split(',')
       .map(function (s) { return s.trim(); })
       .filter(Boolean);
-    const cosmetics = String(row[8] || '')
+    const cosmetics = String(row[9] || '')
       .split(',')
       .map(function (s) { return s.trim(); })
       .filter(Boolean);
@@ -230,13 +417,14 @@ function readAllRecords() {
       date: dateISO,
       unitId: unitId,
       unitName: unitName,
-      clientName: String(row[3] || ''),
+      barber: barber,
+      clientName: String(row[4] || ''),
       phone: phone,
       phoneDigits: phoneDigits,
-      isPlanClient: String(row[5] || '').toLowerCase() === 'sim',
+      isPlanClient: String(row[6] || '').toLowerCase() === 'sim',
       services: services,
       cosmetics: cosmetics,
-      registeredBy: String(row[9] || '')
+      registeredBy: String(row[10] || '')
     };
   });
 }
@@ -246,7 +434,7 @@ function readAllRecords() {
  * cada cliente, dias sem voltar e qual serviço oferecer com desconto!
  */
 function rebuildPosVendaRadar() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const ss = getSpreadsheet();
   setupSheets();
   const radarSheet = ss.getSheetByName(SHEETS.RADAR);
   const records = readAllRecords();
@@ -288,18 +476,24 @@ function rebuildPosVendaRadar() {
     p.clientName = r.clientName || p.clientName;
     if (r.phone) p.phone = r.phone;
     if (r.phoneDigits.length >= 10) p.phoneDigits = r.phoneDigits;
-    p.isPlan = p.isPlan || r.isPlanClient;
     p.visits += 1;
+
+    const uniqueSvcs = [];
+    (r.services || []).forEach(function (s) {
+      if (s && uniqueSvcs.indexOf(s) === -1) uniqueSvcs.push(s);
+    });
+
     if (r.date >= p.lastDate) {
       p.lastDate = r.date;
       p.unitName = r.unitName || p.unitName;
+      p.isPlan = Boolean(r.isPlanClient) || uniqueSvcs.some(function (s) { return /plano/i.test(s); });
     }
 
-    (r.services || []).forEach(function (s) {
+    uniqueSvcs.forEach(function (s) {
       p.serviceCounts[s] = (p.serviceCounts[s] || 0) + 1;
     });
     (r.cosmetics || []).forEach(function (c) {
-      p.cosmeticsSet[c] = true;
+      if (c) p.cosmeticsSet[c] = true;
     });
   });
 
@@ -418,7 +612,11 @@ function installDailyTrigger() {
     .everyDays(1)
     .atHour(8)
     .create();
-  SpreadsheetApp.getUi().alert('Gatilho diário ativado! Todo dia às 08h o Radar de Pós-Venda atualizará os dias sem voltar automaticamente.');
+  try {
+    SpreadsheetApp.getUi().alert('Gatilho diário ativado! Todo dia às 08h o Radar de Pós-Venda atualizará os dias sem voltar automaticamente.');
+  } catch (err) {
+    Logger.log('Gatilho diário ativado para 08h!');
+  }
 }
 
 function jsonResponse(obj) {

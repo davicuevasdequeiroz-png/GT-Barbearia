@@ -102,13 +102,6 @@ function isSheetsConfigured() {
   return Boolean(url && url.startsWith('https://script.google.com/'));
 }
 
-function isEmailAllowed(email) {
-  if (!email) return false;
-  const normalized = email.trim().toLowerCase();
-  const list = (CONFIG?.allowedEmails || []).map((e) => e.trim().toLowerCase()).filter(Boolean);
-  return list.includes(normalized);
-}
-
 // ─── Armazenamento Local & Semente de Demonstração ───
 function loadLocalState() {
   try {
@@ -120,6 +113,15 @@ function loadLocalState() {
     state.offlineQueue = JSON.parse(localStorage.getItem(STORAGE_KEYS.OFFLINE_QUEUE) || '[]');
   } catch {
     state.offlineQueue = [];
+  }
+
+  // Se o Google Sheets real já estiver configurado, remove eventuais registros "demo-*" antigos do cache
+  if (isSheetsConfigured()) {
+    const cleaned = state.records.filter((r) => !String(r.id || '').startsWith('demo-'));
+    if (cleaned.length !== state.records.length) {
+      state.records = cleaned;
+      saveLocalRecords();
+    }
   }
 
   // Se ainda estiver sem Google Sheets conectado, popula exemplos realistas uma única vez
@@ -253,6 +255,7 @@ function rebuildClientIntelligence() {
         lastVisitDate: rec.date,
         lastUnitId: rec.unitId,
         lastUnitName: rec.unitName,
+        lastBarber: rec.barber || '',
         serviceCounts: {},
         cosmeticCounts: {},
         lastCosmeticDate: null,
@@ -265,27 +268,29 @@ function rebuildClientIntelligence() {
     profile.clientName = rec.clientName || profile.clientName;
     if (rec.phone) profile.phone = rec.phone;
     if (digits.length >= 10) profile.phoneDigits = digits;
-    profile.isPlanClient = Boolean(rec.isPlanClient) || (rec.services || []).some((s) => /plano/i.test(s));
     profile.totalVisits += 1;
 
     if (daysBetweenISO(rec.date, today) <= 45) {
       profile.visitsLast45Days += 1;
     }
 
+    const uniqueServices = [...new Set((rec.services || []).filter(Boolean))];
+    const uniqueCosmetics = [...new Set((rec.cosmetics || []).filter(Boolean))];
+
     if (!profile.lastVisitDate || rec.date >= profile.lastVisitDate) {
       profile.lastVisitDate = rec.date;
       profile.lastUnitId = rec.unitId || profile.lastUnitId;
       profile.lastUnitName = rec.unitName || profile.lastUnitName;
-      profile.lastServices = rec.services || [];
+      profile.lastBarber = rec.barber || profile.lastBarber;
+      profile.lastServices = uniqueServices;
+      profile.isPlanClient = Boolean(rec.isPlanClient) || uniqueServices.some((s) => /plano/i.test(s));
     }
 
-    for (const svc of rec.services || []) {
-      if (!svc) continue;
+    for (const svc of uniqueServices) {
       profile.serviceCounts[svc] = (profile.serviceCounts[svc] || 0) + 1;
     }
 
-    for (const cos of rec.cosmetics || []) {
-      if (!cos) continue;
+    for (const cos of uniqueCosmetics) {
       profile.cosmeticCounts[cos] = (profile.cosmeticCounts[cos] || 0) + 1;
       if (!profile.lastCosmeticDate || rec.date >= profile.lastCosmeticDate) {
         profile.lastCosmeticDate = rec.date;
@@ -310,9 +315,16 @@ function rebuildClientIntelligence() {
       .sort((a, b) => b[1] - a[1])
       .map(([name]) => name);
 
-    const hasCorte = Boolean(p.serviceCounts['Corte']);
-    const hasBarba = Boolean(p.serviceCounts['Barba']);
-    const hasSobrancelha = Boolean(p.serviceCounts['Sobrancelha']);
+    const serviceNames = Object.keys(p.serviceCounts);
+    const hasCorte =
+      Boolean(p.serviceCounts['Corte']) ||
+      serviceNames.some((s) => /fresh|elite|royal/i.test(s));
+    const hasBarba =
+      Boolean(p.serviceCounts['Barba']) ||
+      serviceNames.some((s) => /royal/i.test(s));
+    const hasSobrancelha =
+      Boolean(p.serviceCounts['Sobrancelha']) ||
+      serviceNames.some((s) => /elite/i.test(s));
     const hasHidratacao = Boolean(p.serviceCounts['Hidratação / Selagem']);
     const hasPigmentacao = Boolean(p.serviceCounts['Pigmentação']);
     const totalCosmeticsBought = Object.values(p.cosmeticCounts).reduce((s, n) => s + n, 0);
@@ -406,7 +418,20 @@ async function sendRecordToSheets(record) {
   if (!response.ok) {
     throw new Error(`HTTP ${response.status}`);
   }
-  const data = await response.json();
+  if (response.url && response.url.includes('accounts.google.com')) {
+    const authErr = new Error('PERMISSAO_APPS_SCRIPT');
+    authErr.code = 'PERMISSAO_APPS_SCRIPT';
+    throw authErr;
+  }
+  const rawText = await response.text();
+  let data;
+  try {
+    data = JSON.parse(rawText);
+  } catch {
+    const parseErr = new Error('PERMISSAO_APPS_SCRIPT');
+    parseErr.code = 'PERMISSAO_APPS_SCRIPT';
+    throw parseErr;
+  }
   if (!data.ok) {
     throw new Error(data.error || 'Erro retornado pela planilha');
   }
@@ -436,9 +461,11 @@ async function fetchRecordsFromSheets() {
     const data = await res.json();
 
     if (data.ok && Array.isArray(data.records)) {
-      // Mescla com qualquer item ainda pendente na fila offline
-      const pendingIds = new Set(state.offlineQueue.map((q) => q.id));
-      const merged = [...data.records, ...state.offlineQueue.filter((q) => pendingIds.has(q.id))];
+      const sheetIds = new Set(data.records.map((r) => r.id));
+      state.offlineQueue = state.offlineQueue.filter((q) => !sheetIds.has(q.id));
+      saveOfflineQueue();
+
+      const merged = [...data.records, ...state.offlineQueue];
       state.records = merged;
       saveLocalRecords();
       rebuildClientIntelligence();
@@ -551,7 +578,7 @@ async function initAuth() {
   if (!isFirebaseConfigured()) {
     demoBanner.hidden = false;
     if (sessionStorage.getItem(STORAGE_KEYS.DEMO_SESSION) === '1') {
-      onAuthenticated({ email: CONFIG.allowedEmails?.[0] || 'recepcao@gtbarbearia.com' }, true);
+      onAuthenticated({ email: 'modo-demo' }, true);
     } else {
       showScreen('login');
     }
@@ -564,25 +591,15 @@ async function initAuth() {
     const { initializeApp } = await import('https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js');
     const {
       getAuth,
-      onAuthStateChanged,
-      signOut
+      onAuthStateChanged
     } = await import('https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js');
 
     const app = initializeApp(CONFIG.firebaseConfig);
     const auth = getAuth(app);
     state.firebaseAuth = auth;
 
-    onAuthStateChanged(auth, async (user) => {
+    onAuthStateChanged(auth, (user) => {
       if (!user) {
-        showScreen('login');
-        return;
-      }
-
-      if (!isEmailAllowed(user.email)) {
-        await signOut(auth);
-        showAuthError(
-          `Acesso bloqueado: a conta "${user.email}" não está autorizada. Utilize exclusivamente o login oficial da GT Barbearia.`
-        );
         showScreen('login');
         return;
       }
@@ -632,12 +649,25 @@ function selectUnit(unitId) {
   document.getElementById('form-unit-eyebrow').textContent = `UNIDADE ${unit.name.toUpperCase()}`;
   document.getElementById('posvenda-unit-filter').value = unit.id;
 
+  populateBarberSelect(unit);
   updatePosVendaCounters();
   updateTodayCounter();
   updateSyncIndicator();
   resetAttendanceForm(false);
   switchTab('register');
   showScreen('workspace');
+}
+
+function populateBarberSelect(unit) {
+  const select = document.getElementById('barber-select');
+  if (!select) return;
+  select.innerHTML = '<option value="">Selecione o barbeiro...</option>';
+  for (const barber of unit.barbers || []) {
+    const opt = document.createElement('option');
+    opt.value = barber;
+    opt.textContent = barber;
+    select.appendChild(opt);
+  }
 }
 
 function updateTodayCounter() {
@@ -890,14 +920,16 @@ async function handleAttendanceSubmit(e) {
   e.preventDefault();
   const errorBox = document.getElementById('form-error');
   errorBox.hidden = true;
+  document.getElementById('register-feedback').hidden = true;
 
   const clientName = document.getElementById('client-name').value.trim();
   const isPlanClient = document.getElementById('is-plan-client').checked;
   const phoneRaw = document.getElementById('client-phone').value.trim();
   const phoneDigits = onlyDigits(phoneRaw);
   const visitDate = document.getElementById('visit-date').value || getTodayISO();
-  const services = collectDynamicValues('#services-list');
-  const cosmetics = collectDynamicValues('#cosmetics-list');
+  const barber = document.getElementById('barber-select').value;
+  const services = [...new Set(collectDynamicValues('#services-list'))];
+  const cosmetics = [...new Set(collectDynamicValues('#cosmetics-list'))];
 
   if (!clientName) {
     errorBox.textContent = 'Informe o nome do cliente.';
@@ -913,18 +945,34 @@ async function handleAttendanceSubmit(e) {
     return;
   }
 
+  if (!barber) {
+    errorBox.textContent = 'Selecione qual barbeiro realizou o atendimento.';
+    errorBox.hidden = false;
+    document.getElementById('barber-select').focus();
+    return;
+  }
+
   if (services.length === 0) {
     errorBox.textContent = 'Selecione pelo menos um serviço adquirido pelo cliente.';
     errorBox.hidden = false;
     return;
   }
 
-  // Checa se escolheu "Outro" mas deixou o texto em branco
+  // Checa se escolheu "Outro" mas deixou o texto em branco (serviços ou cosméticos)
   const pendingOtherService = [...document.querySelectorAll('#services-list .dynamic-row')].some(
     (r) => r.querySelector('.dynamic-select')?.value === 'Outro' && !r.querySelector('.dynamic-custom-input')?.value.trim()
   );
   if (pendingOtherService) {
     errorBox.textContent = 'Você selecionou "Outro" em serviço — digite qual foi o serviço realizado.';
+    errorBox.hidden = false;
+    return;
+  }
+
+  const pendingOtherCosmetic = [...document.querySelectorAll('#cosmetics-list .dynamic-row')].some(
+    (r) => r.querySelector('.dynamic-select')?.value === 'Outro' && !r.querySelector('.dynamic-custom-input')?.value.trim()
+  );
+  if (pendingOtherCosmetic) {
+    errorBox.textContent = 'Você selecionou "Outro" em cosmético — digite qual foi o produto adquirido.';
     errorBox.hidden = false;
     return;
   }
@@ -941,6 +989,7 @@ async function handleAttendanceSubmit(e) {
     dateBR: formatISOToBR(visitDate),
     unitId: state.activeUnit.id,
     unitName: state.activeUnit.name,
+    barber,
     clientName,
     phone: phoneDigits ? formatPhoneBR(phoneDigits) : '',
     phoneDigits,
@@ -953,12 +1002,14 @@ async function handleAttendanceSubmit(e) {
   };
 
   let savedOffline = false;
+  let syncErrorReason = '';
 
   try {
     await sendRecordToSheets(record);
   } catch (err) {
     console.warn('Sem resposta imediata do Google Sheets — guardando na fila segura:', err);
     savedOffline = true;
+    syncErrorReason = err?.code || '';
     state.offlineQueue.push(record);
     saveOfflineQueue();
   }
@@ -976,8 +1027,11 @@ async function handleAttendanceSubmit(e) {
 
   banner.classList.toggle('is-offline', savedOffline);
   if (savedOffline) {
-    titleEl.textContent = `Atendimento de ${clientName} salvo com segurança!`;
-    detailEl.textContent = 'Oscilação na internet: guardado na fila local e enviará ao Google Sheets automaticamente.';
+    titleEl.textContent = `Atendimento de ${clientName} guardado na fila local!`;
+    detailEl.textContent =
+      syncErrorReason === 'PERMISSAO_APPS_SCRIPT' || navigator.onLine
+        ? 'A planilha pediu permissão de acesso: no Apps Script, mude "Quem pode acessar" para "Qualquer pessoa" e clique em Sincronizar no topo.'
+        : 'Oscilação na internet: guardado na fila local e enviará ao Google Sheets automaticamente.';
   } else if (!isSheetsConfigured()) {
     titleEl.textContent = `Atendimento de ${clientName} registrado!`;
     detailEl.textContent = `${services.join(' + ')} • Pronto para o próximo cliente (conecte a URL do Sheets em config.js para gravar na nuvem).`;
@@ -1037,12 +1091,16 @@ function renderPosVenda() {
   const benefit = (document.getElementById('discount-offer-input').value || '20% OFF').trim();
   const container = document.getElementById('posvenda-list');
 
+  const isSearching = searchQuery.length > 0;
+
   let filtered = state.clientProfiles.filter((p) => {
     if (unitFilter !== 'all' && p.lastUnitId !== unitFilter) return false;
-    if (searchQuery) {
+    if (isSearching) {
+      const searchDigits = onlyDigits(searchQuery);
       const matchName = normalizeText(p.clientName).includes(searchQuery);
-      const matchPhone = p.phoneDigits.includes(onlyDigits(searchQuery));
-      if (!matchName && !matchPhone) return false;
+      const matchPhone = searchDigits.length > 0 && p.phoneDigits.includes(searchDigits);
+      // Ao pesquisar no campo de busca, encontra QUALQUER cliente cadastrado (mesmo recém-atendido)
+      return matchName || matchPhone;
     }
     if (state.activeStrategy === 'crosssell') {
       return Boolean(p.suggestedAddOn);
@@ -1077,14 +1135,23 @@ function renderPosVenda() {
       let recLine = '';
       let waMessage = '';
       let ctaText = 'CHAMAR NO WHATSAPP';
+      const barberInfo = p.lastBarber ? ` • Barbeiro: ${p.lastBarber}` : '';
 
-      if (state.activeStrategy === 'crosssell') {
+      if (isSearching && !p.suggestedAddOn && !p.isInactive && !p.needsCosmeticRestock && !p.isPlanCandidate) {
+        badgeHTML = `<span class="pill pill--orange">${p.totalVisits} VISITA(S)</span>`;
+        habitLine = `Último atendimento em ${formatISOToBR(p.lastVisitDate)}${barberInfo}: ${(p.lastServices || []).join(', ')}`;
+        recLine = p.isPlanClient
+          ? `Status: <strong>Assinante Club GT</strong> • Em dia (${p.daysSinceLastVisit} dia(s) desde a última vinda)`
+          : `Status: <strong>Cliente em dia</strong> (${p.daysSinceLastVisit} dia(s) desde a última visita)`;
+        ctaText = 'FALAR NO WHATSAPP';
+        waMessage = `Fala ${firstName}, tudo certo? Aqui é da ${unitLabel}! Como posso te ajudar hoje?`;
+      } else if (state.activeStrategy === 'crosssell' || (isSearching && p.suggestedAddOn)) {
         badgeHTML = `<span class="pill pill--orange">${p.totalVisits} VISITAS</span>`;
-        habitLine = `Costuma adquirir: ${p.habitServices.join(' + ')} • Última ida: ${formatISOToBR(p.lastVisitDate)}`;
+        habitLine = `Costuma adquirir: ${p.habitServices.join(' + ')} • Última ida: ${formatISOToBR(p.lastVisitDate)}${barberInfo}`;
         recLine = `Oferta cirúrgica: <strong>${escapeHTML(p.suggestedAddOn)} com ${escapeHTML(benefit)}</strong> (não dar desconto em ${escapeHTML(p.habitServices[0] || 'Corte')})`;
         ctaText = `OFERECER ${p.suggestedAddOn.toUpperCase()}`;
         waMessage = `Fala ${firstName}, tudo certo? Aqui é da ${unitLabel}! Vi que você sempre manda ${p.habitServices.join(' e ')} com a gente. Na sua próxima vinda, separei ${benefit} exclusivo pra você experimentar ${p.suggestedAddOn} junto! Bora deixar agendado?`;
-      } else if (state.activeStrategy === 'inactive') {
+      } else if (state.activeStrategy === 'inactive' || (isSearching && p.isInactive)) {
         const pillClass = p.isUrgentInactive ? 'pill pill--danger' : 'pill pill--orange';
         badgeHTML = `<span class="${pillClass}">${p.daysSinceLastVisit} DIAS SEM VIR</span>`;
         habitLine = `Último atendimento em ${formatISOToBR(p.lastVisitDate)}: ${(p.lastServices || []).join(', ')}`;
@@ -1161,7 +1228,7 @@ function renderRecentRecords() {
         <span>${escapeHTML(formatISOToBR(r.date))}</span>
       </div>
       <div class="recent-item__sub">
-        ${escapeHTML(r.unitName || '')} • ${escapeHTML((r.services || []).join(', '))}${
+        ${escapeHTML(r.unitName || '')}${r.barber ? ` • ${escapeHTML(r.barber)}` : ''} • ${escapeHTML((r.services || []).join(', '))}${
           r.cosmetics && r.cosmetics.length ? ` + ${escapeHTML(r.cosmetics.join(', '))}` : ''
         }
       </div>
@@ -1192,11 +1259,6 @@ function bindEvents() {
       return;
     }
 
-    if (!isEmailAllowed(email)) {
-      showAuthError('Este e-mail não faz parte das contas autorizadas da GT Barbearia.');
-      return;
-    }
-
     const btn = document.getElementById('btn-login-email');
     btn.disabled = true;
     try {
@@ -1212,35 +1274,11 @@ function bindEvents() {
     }
   });
 
-  // Login com Google
-  document.getElementById('btn-login-google').addEventListener('click', async () => {
-    showAuthError('');
-    if (!isFirebaseConfigured()) {
-      showAuthError(
-        'Cole as chaves do seu Firebase em recepcao/config.js para ativar o Login Google, ou use o botão de Modo Demo abaixo.'
-      );
-      return;
-    }
-
-    try {
-      const { GoogleAuthProvider, signInWithPopup } = await import(
-        'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js'
-      );
-      const provider = new GoogleAuthProvider();
-      provider.setCustomParameters({ prompt: 'select_account' });
-      await signInWithPopup(state.firebaseAuth, provider);
-    } catch (err) {
-      if (err?.code !== 'auth/popup-closed-by-user') {
-        showAuthError('Não foi possível autenticar com o Google.');
-      }
-    }
-  });
-
   // Botão Modo Demo (só existe quando o Firebase ainda não foi configurado)
   document.getElementById('btn-login-demo').addEventListener('click', () => {
     if (isFirebaseConfigured()) return;
     sessionStorage.setItem(STORAGE_KEYS.DEMO_SESSION, '1');
-    onAuthenticated({ email: CONFIG.allowedEmails?.[0] || 'recepcao@gtbarbearia.com' }, true);
+    onAuthenticated({ email: 'modo-demo' }, true);
   });
 
   // Logout & Trocar unidade

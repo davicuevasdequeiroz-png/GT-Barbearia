@@ -8,47 +8,38 @@ window.GT_RECEPCAO_CONFIG = {
   // 1. CONFIGURAÇÃO DO FIREBASE AUTH
   // Copie do Console do Firebase -> Configurações do Projeto -> Seus aplicativos (Web)
   firebaseConfig: {
-    apiKey: "COLE_SUA_API_KEY_AQUI",
-    authDomain: "COLE_SEU_PROJETO.firebaseapp.com",
-    projectId: "COLE_SEU_PROJECT_ID",
-    storageBucket: "COLE_SEU_PROJETO.appspot.com",
-    messagingSenderId: "000000000000",
-    appId: "1:000000000000:web:000000000000"
+    apiKey: "AIzaSyCxL7NqgZEDUHRQJmmHlUwh9DLRVFc-5JQ",
+    authDomain: "gt-barbearia-6a593.firebaseapp.com",
+    projectId: "gt-barbearia-6a593",
+    storageBucket: "gt-barbearia-6a593.firebasestorage.app",
+    messagingSenderId: "149735252692",
+    appId: "1:149735252692:web:43b59b110d97761a4ad141",
+    measurementId: "G-VKR9EMPYG6"
   },
 
-  // 2. CONTAS AUTORIZADAS DA BARBEARIA (BLOQUEIO DE ACESSOS EXTERNOS)
-  // Somente os e-mails listados abaixo conseguirão acessar o sistema.
-  // Qualquer outra conta (mesmo tentando login com Google) será desconectada na hora.
-  // Você pode usar 1 conta única da barbearia ou 1 para cada recepção.
-  allowedEmails: [
-    "gtbarbearia16@gmail.com",
-    "recepcao@gtbarbearia.com"
-  ],
-
-  // 3. URL DO GOOGLE SHEETS (WEB APP DO GOOGLE APPS SCRIPT)
-  // Cole aqui a URL gerada ao implantar o arquivo integracao/google-apps-script.gs
-  // Exemplo: "https://script.google.com/macros/s/AKfycbx.../exec"
-  googleSheetsWebAppUrl: "COLE_A_URL_DO_GOOGLE_APPS_SCRIPT_AQUI",
+  googleSheetsWebAppUrl: "https://script.google.com/macros/s/AKfycbyjHZ90aymEAPXz2Mt426qBElzszv1rqqC5Go4B2T6g-WfVJyYOzzeLPr8mEhIFzs99WQ/exec",
 
   // Chave simples opcional para impedir que terceiros enviem dados para a planilha
   // Caso altere aqui, coloque o mesmo valor em SECRET_TOKEN lá no google-apps-script.gs
   sheetsSecretToken: "GT_BARBEARIA_2026_SEG",
 
-  // 4. UNIDADES DA GT BARBEARIA
+  // 4. UNIDADES DA GT BARBEARIA (com barbeiros de cada unidade)
   units: [
     {
       id: "segismundo",
       name: "Segismundo Pereira",
       shortName: "Segismundo",
       badge: "UNIDADE 01",
-      address: "Av. Dr. Misael Rodrigues de Castro, 2159"
+      address: "Av. Dr. Misael Rodrigues de Castro, 2159",
+      barbers: ["Carlim", "Guilherme", "Paulo Neto", "Zidane"]
     },
     {
       id: "granada",
       name: "Granada",
       shortName: "Granada",
       badge: "UNIDADE 02",
-      address: "Av. Angelino Favato, 247"
+      address: "Av. Angelino Favato, 247",
+      barbers: ["Eduardo", "Guilherme"]
     }
   ],
 
