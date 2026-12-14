@@ -18,11 +18,143 @@ const state = {
   activeUnit: null,
   activeTab: 'register',
   activeStrategy: 'crosssell',
+  isManualAmount: false,
   records: [],
   offlineQueue: [],
   clientProfiles: [],
   firebaseAuth: null
 };
+
+// ─── Utilitários Financeiros & Tabelas de Preço ───
+function round2(num) {
+  return Math.round((Number(num) + Number.EPSILON) * 100) / 100;
+}
+
+function formatBRL(value) {
+  const n = Number(value) || 0;
+  return 'R$ ' + n.toFixed(2).replace('.', ',');
+}
+
+function parseCurrencyBR(raw) {
+  if (raw == null) return NaN;
+  const cleaned = String(raw)
+    .replace(/[R$\s]/gi, '')
+    .trim();
+  if (!cleaned) return NaN;
+  // Se tiver vírgula (ex: "1.234,56" ou "74,99"), remove pontos de milhar e troca vírgula por ponto
+  const normalized = cleaned.includes(',')
+    ? cleaned.replace(/\./g, '').replace(',', '.')
+    : cleaned;
+  const num = Number(normalized);
+  return Number.isFinite(num) && num >= 0 ? round2(num) : NaN;
+}
+
+function getServicePriceMap() {
+  const map = new Map();
+  for (const item of CONFIG.serviceCatalog || []) {
+    map.set(item.name, Number(item.price) || 0);
+  }
+  return map;
+}
+
+function getCosmeticPriceMap() {
+  const map = new Map();
+  for (const item of CONFIG.cosmeticCatalog || []) {
+    map.set(item.name, Number(item.price) || 0);
+  }
+  return map;
+}
+
+function getPlanConfig(planId) {
+  return (CONFIG.plans || []).find((p) => p.id === planId) || (CONFIG.plans || [])[0] || {
+    id: 'fresh',
+    name: 'Fresh Club',
+    includedServices: ['Corte'],
+    discountRate: 0.10
+  };
+}
+
+/**
+ * Calcula o valor financeiro exato do atendimento:
+ * - Se isManualAmount = true: retorna SOMENTE o valor digitado (sem somar serviços nem cosméticos).
+ * - Se isPlanClient = true: serviços inclusos no plano (Fresh/Elite/Royal) valem R$ 0,00;
+ *   qualquer outro serviço ou cosmético recebe 10% de desconto.
+ * - Se cliente avulso: soma integral dos preços de tabela.
+ */
+function calculateAttendanceFinancials({
+  isPlanClient,
+  planTier,
+  services,
+  cosmetics,
+  isManualAmount,
+  manualAmountRaw
+}) {
+  if (isManualAmount) {
+    const parsed = parseCurrencyBR(manualAmountRaw);
+    const valid = Number.isFinite(parsed);
+    return {
+      amount: valid ? parsed : 0,
+      isValidManual: valid,
+      modalityLabel: isPlanClient ? `Renovação ${getPlanConfig(planTier).name}` : 'Valor Manual / Assinatura',
+      note: 'Valor único manual (sem acréscimo dos serviços)'
+    };
+  }
+
+  const svcPrices = getServicePriceMap();
+  const cosPrices = getCosmeticPriceMap();
+  const plan = isPlanClient ? getPlanConfig(planTier) : null;
+  const includedSet = new Set(plan ? plan.includedServices || [] : []);
+  const discountFactor = plan ? 1 - (Number(plan.discountRate) || 0.10) : 1;
+
+  let total = 0;
+  let hadPlanZero = false;
+  let hadPlanDiscount = false;
+
+  const uniqueServices = [...new Set((services || []).filter(Boolean))];
+  for (const svc of uniqueServices) {
+    const base = svcPrices.get(svc) || 0;
+    if (plan && includedSet.has(svc)) {
+      hadPlanZero = true;
+    } else if (plan && base > 0) {
+      total += round2(base * discountFactor);
+      hadPlanDiscount = true;
+    } else {
+      total += base;
+    }
+  }
+
+  for (const cos of (cosmetics || []).filter(Boolean)) {
+    const base = cosPrices.get(cos) || 0;
+    if (plan && base > 0) {
+      total += round2(base * discountFactor);
+      hadPlanDiscount = true;
+    } else {
+      total += base;
+    }
+  }
+
+  total = round2(total);
+
+  let note = 'Cálculo automático pela tabela';
+  if (plan) {
+    if (total === 0 && hadPlanZero) {
+      note = `Coberto pelo ${plan.name} (R$ 0,00 na planilha)`;
+    } else if (hadPlanZero && hadPlanDiscount) {
+      note = `${plan.name}: R$ 0 no plano + 10% OFF nos extras`;
+    } else if (hadPlanDiscount) {
+      note = `${plan.name}: 10% OFF aplicado`;
+    } else {
+      note = `Assinante ${plan.name}`;
+    }
+  }
+
+  return {
+    amount: total,
+    isValidManual: true,
+    modalityLabel: plan ? plan.name : 'Avulso',
+    note
+  };
+}
 
 // ─── Utilitários de Data (sempre fuso local para não virar o dia às 21h!) ───
 function getTodayISO() {
@@ -250,6 +382,7 @@ function rebuildClientIntelligence() {
         phone: rec.phone || '',
         phoneDigits: digits,
         isPlanClient: Boolean(rec.isPlanClient),
+        planTier: rec.planTier || '',
         totalVisits: 0,
         visitsLast45Days: 0,
         lastVisitDate: rec.date,
@@ -284,6 +417,7 @@ function rebuildClientIntelligence() {
       profile.lastBarber = rec.barber || profile.lastBarber;
       profile.lastServices = uniqueServices;
       profile.isPlanClient = Boolean(rec.isPlanClient) || uniqueServices.some((s) => /plano/i.test(s));
+      if (rec.planTier) profile.planTier = rec.planTier;
     }
 
     for (const svc of uniqueServices) {
@@ -325,8 +459,15 @@ function rebuildClientIntelligence() {
     const hasSobrancelha =
       Boolean(p.serviceCounts['Sobrancelha']) ||
       serviceNames.some((s) => /elite/i.test(s));
-    const hasHidratacao = Boolean(p.serviceCounts['Hidratação / Selagem']);
-    const hasPigmentacao = Boolean(p.serviceCounts['Pigmentação']);
+    const hasHidratacao =
+      Boolean(p.serviceCounts['Hidratação']) ||
+      Boolean(p.serviceCounts['Selagem']) ||
+      Boolean(p.serviceCounts['Botox']) ||
+      Boolean(p.serviceCounts['Hidratação / Selagem']);
+    const hasPigmentacao =
+      Boolean(p.serviceCounts['Pigmentação']) ||
+      Boolean(p.serviceCounts['Camuflagem']) ||
+      Boolean(p.serviceCounts['Limpeza de pele (esfoliação e argila)']);
     const totalCosmeticsBought = Object.values(p.cosmeticCounts).reduce((s, n) => s + n, 0);
 
     // Lógica de Cross-Sell: NUNCA dar desconto no que ele já compra sempre!
@@ -341,14 +482,14 @@ function rebuildClientIntelligence() {
         suggestedAddOn = 'Sobrancelha (ou Barba)';
         crossSellReason = `Vem há ${p.totalVisits} visitas fazendo apenas Corte — excelente margem p/ testar Sobrancelha.`;
       } else if (hasCorte && hasSobrancelha && !hasBarba && !hasHidratacao) {
-        suggestedAddOn = 'Hidratação / Selagem';
-        crossSellReason = `Já é fiel em Corte + Sobrancelha (${p.totalVisits} visitas), mas nunca fez Hidratação/Selagem.`;
+        suggestedAddOn = 'Hidratação ou Limpeza de Pele';
+        crossSellReason = `Já é fiel em Corte + Sobrancelha (${p.totalVisits} visitas), mas nunca fez Hidratação/Limpeza.`;
       } else if (hasBarba && totalCosmeticsBought === 0) {
-        suggestedAddOn = 'Óleo ou Balm para Barba';
+        suggestedAddOn = 'Óleo para Barba ou Balm 120ml';
         crossSellReason = `Cuida da barba há ${p.totalVisits} visitas, mas nunca levou linha home-care de barba.`;
       } else if (hasCorte && hasBarba && hasSobrancelha && !hasPigmentacao && !hasHidratacao) {
-        suggestedAddOn = 'Hidratação ou Pigmentação';
-        crossSellReason = `Já faz o combo triplo (${p.totalVisits} visitas) — próximo degrau de ticket é tratamento químico/pigmentação.`;
+        suggestedAddOn = 'Hidratação, Limpeza de Pele ou Pigmentação';
+        crossSellReason = `Já faz o combo triplo (${p.totalVisits} visitas) — próximo degrau de ticket é tratamento/pigmentação.`;
       }
     }
 
@@ -668,6 +809,10 @@ function populateBarberSelect(unit) {
     opt.textContent = barber;
     select.appendChild(opt);
   }
+  const shopOpt = document.createElement('option');
+  shopOpt.value = 'Recepção (Sem corte)';
+  shopOpt.textContent = 'Recepção (Apenas Plano / Cosmético)';
+  select.appendChild(shopOpt);
 }
 
 function updateTodayCounter() {
@@ -696,7 +841,7 @@ function switchTab(tabName) {
 }
 
 // ─── Linhas Dinâmicas de Serviços (+) e Cosméticos (Opcional) ───
-function createDynamicRow({ options, placeholder, selectedValue = '', allowRemove = false, onChange }) {
+function createDynamicRow({ catalogItems, placeholder, selectedValue = '', allowRemove = false, onChange }) {
   const wrapper = document.createElement('div');
   wrapper.className = 'dynamic-row';
 
@@ -711,25 +856,19 @@ function createDynamicRow({ options, placeholder, selectedValue = '', allowRemov
   emptyOpt.textContent = placeholder;
   select.appendChild(emptyOpt);
 
-  for (const item of options) {
+  for (const entry of catalogItems) {
+    const name = typeof entry === 'string' ? entry : entry.name;
+    const price = typeof entry === 'object' && entry.price != null ? ` — ${formatBRL(entry.price)}` : '';
     const opt = document.createElement('option');
-    opt.value = item;
-    opt.textContent = item;
-    if (item === selectedValue) opt.selected = true;
+    opt.value = name;
+    opt.textContent = `${name}${price}`;
+    if (name === selectedValue) opt.selected = true;
     select.appendChild(opt);
   }
 
-  const customInput = document.createElement('input');
-  customInput.type = 'text';
-  customInput.className = 'field__input dynamic-custom-input';
-  customInput.placeholder = 'Especifique qual...';
-  customInput.hidden = true;
-
   select.addEventListener('change', () => {
-    const isOther = select.value === 'Outro';
-    customInput.hidden = !isOther;
-    if (isOther) customInput.focus();
     if (onChange) onChange(select.value);
+    refreshFinancialPreview();
   });
 
   mainRow.appendChild(select);
@@ -744,32 +883,35 @@ function createDynamicRow({ options, placeholder, selectedValue = '', allowRemov
     removeBtn.addEventListener('click', () => {
       wrapper.remove();
       if (onChange) onChange('');
+      refreshFinancialPreview();
     });
     mainRow.appendChild(removeBtn);
   }
 
   wrapper.appendChild(mainRow);
-  wrapper.appendChild(customInput);
   return wrapper;
 }
 
 function addServiceRow(initialValue = '') {
   const list = document.getElementById('services-list');
   const allowRemove = list.children.length > 0;
+  const catalog = CONFIG.serviceCatalog || (CONFIG.services || []).map((name) => ({ name }));
   const row = createDynamicRow({
-    options: CONFIG.services || [],
+    catalogItems: catalog,
     placeholder: 'Selecione o serviço realizado...',
     selectedValue: initialValue,
     allowRemove
   });
   list.appendChild(row);
+  refreshFinancialPreview();
 }
 
 function addCosmeticRow(initialValue = '') {
   const list = document.getElementById('cosmetics-list');
   const allowRemove = list.children.length > 0;
+  const catalog = CONFIG.cosmeticCatalog || (CONFIG.cosmetics || []).map((name) => ({ name }));
   const row = createDynamicRow({
-    options: CONFIG.cosmetics || [],
+    catalogItems: catalog,
     placeholder: 'Nenhum cosmético adquirido (opcional)',
     selectedValue: initialValue,
     allowRemove,
@@ -777,6 +919,7 @@ function addCosmeticRow(initialValue = '') {
   });
   list.appendChild(row);
   updateAddCosmeticVisibility();
+  refreshFinancialPreview();
 }
 
 function updateAddCosmeticVisibility() {
@@ -790,23 +933,87 @@ function collectDynamicValues(containerSelector) {
   const values = [];
   for (const row of rows) {
     const sel = row.querySelector('.dynamic-select');
-    const custom = row.querySelector('.dynamic-custom-input');
-    if (!sel || !sel.value) continue;
-    if (sel.value === 'Outro') {
-      const txt = (custom?.value || '').trim();
-      if (txt) values.push(txt);
-    } else {
+    if (sel && sel.value) {
       values.push(sel.value);
     }
   }
   return values;
 }
 
+function setManualAmountMode(active, presetValue = '') {
+  state.isManualAmount = Boolean(active);
+  const box = document.getElementById('manual-amount-box');
+  const toggleBtn = document.getElementById('btn-toggle-manual-amount');
+  const input = document.getElementById('manual-amount-input');
+
+  box.hidden = !state.isManualAmount;
+  toggleBtn.hidden = state.isManualAmount;
+
+  if (state.isManualAmount) {
+    if (presetValue) input.value = presetValue;
+    input.focus();
+  } else {
+    input.value = '';
+  }
+  refreshFinancialPreview();
+}
+
+function refreshFinancialPreview() {
+  const isPlanClient = document.getElementById('is-plan-client')?.checked || false;
+  const planTier = document.getElementById('plan-tier-select')?.value || 'fresh';
+  const services = collectDynamicValues('#services-list');
+  const cosmetics = collectDynamicValues('#cosmetics-list');
+  const manualRaw = document.getElementById('manual-amount-input')?.value || '';
+
+  const calc = calculateAttendanceFinancials({
+    isPlanClient,
+    planTier,
+    services,
+    cosmetics,
+    isManualAmount: state.isManualAmount,
+    manualAmountRaw: manualRaw
+  });
+
+  const valEl = document.getElementById('amount-preview-value');
+  const noteEl = document.getElementById('amount-preview-note');
+  if (valEl) valEl.textContent = formatBRL(calc.amount);
+  if (noteEl) noteEl.textContent = calc.note;
+
+  // Se o atendimento for 100% coberto pelo plano (R$ 0,00) e não estiver em renovação manual,
+  // dispensa exigir Pix/Cartão/Dinheiro!
+  const paySelect = document.getElementById('payment-method');
+  const payTag = document.getElementById('payment-req-tag');
+  if (paySelect && payTag) {
+    const isZeroCoveredByPlan = isPlanClient && !state.isManualAmount && calc.amount === 0 && services.length > 0;
+    if (isZeroCoveredByPlan) {
+      payTag.textContent = 'COBERTO PELO PLANO (R$ 0)';
+      payTag.classList.add('field__req--muted');
+      paySelect.required = false;
+    } else {
+      payTag.textContent = 'OBRIGATÓRIO';
+      payTag.classList.remove('field__req--muted');
+      paySelect.required = true;
+    }
+  }
+
+  // Se estiver lançando renovação manual ou comprando cosmético avulso, serviço fica opcional
+  const svcTag = document.getElementById('service-req-tag');
+  if (svcTag) {
+    const serviceOptional = state.isManualAmount || cosmetics.length > 0;
+    svcTag.textContent = serviceOptional ? 'OPCIONAL' : 'OBRIGATÓRIO';
+    svcTag.classList.toggle('field__req--muted', serviceOptional);
+  }
+
+  return calc;
+}
+
 function updatePlanToggleUI() {
   const isPlan = document.getElementById('is-plan-client').checked;
   const phoneInput = document.getElementById('client-phone');
   const phoneTag = document.getElementById('phone-req-tag');
+  const tierWrap = document.getElementById('plan-tier-wrap');
 
+  if (tierWrap) tierWrap.hidden = !isPlan;
   phoneInput.required = !isPlan;
   if (isPlan) {
     phoneTag.textContent = 'OPCIONAL (PLANO)';
@@ -817,6 +1024,7 @@ function updatePlanToggleUI() {
     phoneTag.classList.remove('field__req--muted');
     phoneInput.placeholder = '(34) 99999-9999';
   }
+  refreshFinancialPreview();
 }
 
 function resetAttendanceForm(keepFeedback = true) {
@@ -825,13 +1033,20 @@ function resetAttendanceForm(keepFeedback = true) {
 
   document.getElementById('visit-date').value = getTodayISO();
   document.getElementById('is-plan-client').checked = false;
-  updatePlanToggleUI();
+  document.getElementById('plan-tier-select').value = 'fresh';
+  document.getElementById('payment-method').value = '';
+  state.isManualAmount = false;
+  document.getElementById('manual-amount-box').hidden = true;
+  document.getElementById('btn-toggle-manual-amount').hidden = false;
+  document.getElementById('manual-amount-input').value = '';
 
   document.getElementById('services-list').innerHTML = '';
   addServiceRow('');
 
   document.getElementById('cosmetics-list').innerHTML = '';
   addCosmeticRow('');
+
+  updatePlanToggleUI();
 
   document.getElementById('client-suggestions').hidden = true;
   document.getElementById('counter-tip').hidden = true;
@@ -909,6 +1124,9 @@ function applyClientSuggestion(profile) {
   }
   if (profile.isPlanClient) {
     document.getElementById('is-plan-client').checked = true;
+    if (profile.planTier) {
+      document.getElementById('plan-tier-select').value = profile.planTier;
+    }
     updatePlanToggleUI();
   }
   document.getElementById('client-suggestions').hidden = true;
@@ -924,12 +1142,15 @@ async function handleAttendanceSubmit(e) {
 
   const clientName = document.getElementById('client-name').value.trim();
   const isPlanClient = document.getElementById('is-plan-client').checked;
+  const planTier = isPlanClient ? document.getElementById('plan-tier-select').value : '';
   const phoneRaw = document.getElementById('client-phone').value.trim();
   const phoneDigits = onlyDigits(phoneRaw);
   const visitDate = document.getElementById('visit-date').value || getTodayISO();
   const barber = document.getElementById('barber-select').value;
   const services = [...new Set(collectDynamicValues('#services-list'))];
-  const cosmetics = [...new Set(collectDynamicValues('#cosmetics-list'))];
+  const cosmetics = collectDynamicValues('#cosmetics-list');
+  const paymentSelected = document.getElementById('payment-method').value;
+  const manualRaw = document.getElementById('manual-amount-input').value;
 
   if (!clientName) {
     errorBox.textContent = 'Informe o nome do cliente.';
@@ -952,30 +1173,44 @@ async function handleAttendanceSubmit(e) {
     return;
   }
 
-  if (services.length === 0) {
-    errorBox.textContent = 'Selecione pelo menos um serviço adquirido pelo cliente.';
+  if (services.length === 0 && cosmetics.length === 0 && !state.isManualAmount) {
+    errorBox.textContent = 'Selecione pelo menos um serviço, cosmético ou informe um valor de renovação (+).';
     errorBox.hidden = false;
     return;
   }
 
-  // Checa se escolheu "Outro" mas deixou o texto em branco (serviços ou cosméticos)
-  const pendingOtherService = [...document.querySelectorAll('#services-list .dynamic-row')].some(
-    (r) => r.querySelector('.dynamic-select')?.value === 'Outro' && !r.querySelector('.dynamic-custom-input')?.value.trim()
-  );
-  if (pendingOtherService) {
-    errorBox.textContent = 'Você selecionou "Outro" em serviço — digite qual foi o serviço realizado.';
+  const financials = calculateAttendanceFinancials({
+    isPlanClient,
+    planTier,
+    services,
+    cosmetics,
+    isManualAmount: state.isManualAmount,
+    manualAmountRaw: manualRaw
+  });
+
+  if (state.isManualAmount && (!financials.isValidManual || financials.amount <= 0)) {
+    errorBox.textContent = 'Informe um valor válido em R$ para a renovação / lançamento manual.';
     errorBox.hidden = false;
+    document.getElementById('manual-amount-input').focus();
     return;
   }
 
-  const pendingOtherCosmetic = [...document.querySelectorAll('#cosmetics-list .dynamic-row')].some(
-    (r) => r.querySelector('.dynamic-select')?.value === 'Outro' && !r.querySelector('.dynamic-custom-input')?.value.trim()
-  );
-  if (pendingOtherCosmetic) {
-    errorBox.textContent = 'Você selecionou "Outro" em cosmético — digite qual foi o produto adquirido.';
+  if (financials.amount > 0 && !paymentSelected) {
+    errorBox.textContent = 'Selecione a forma de pagamento (Pix, Cartão ou Dinheiro).';
     errorBox.hidden = false;
+    document.getElementById('payment-method').focus();
     return;
   }
+
+  const finalPaymentMethod =
+    financials.amount === 0 ? paymentSelected || 'Plano (R$ 0,00)' : paymentSelected;
+
+  const effectiveServices =
+    services.length > 0
+      ? services
+      : state.isManualAmount
+        ? ['Renovação de Assinatura']
+        : ['Compra de Cosmético'];
 
   const submitBtn = document.getElementById('btn-submit-attendance');
   const submitLabel = document.getElementById('btn-submit-label');
@@ -994,8 +1229,13 @@ async function handleAttendanceSubmit(e) {
     phone: phoneDigits ? formatPhoneBR(phoneDigits) : '',
     phoneDigits,
     isPlanClient,
-    services,
-    servicesText: services.join(', '),
+    planTier,
+    modality: financials.modalityLabel,
+    paymentMethod: finalPaymentMethod,
+    totalAmount: financials.amount,
+    isManualAmount: state.isManualAmount,
+    services: effectiveServices,
+    servicesText: effectiveServices.join(', '),
     cosmetics,
     cosmeticsText: cosmetics.join(', '),
     registeredBy: state.user?.email || 'recepcao'
@@ -1033,11 +1273,11 @@ async function handleAttendanceSubmit(e) {
         ? 'A planilha pediu permissão de acesso: no Apps Script, mude "Quem pode acessar" para "Qualquer pessoa" e clique em Sincronizar no topo.'
         : 'Oscilação na internet: guardado na fila local e enviará ao Google Sheets automaticamente.';
   } else if (!isSheetsConfigured()) {
-    titleEl.textContent = `Atendimento de ${clientName} registrado!`;
-    detailEl.textContent = `${services.join(' + ')} • Pronto para o próximo cliente (conecte a URL do Sheets em config.js para gravar na nuvem).`;
+    titleEl.textContent = `Atendimento de ${clientName} registrado! (${formatBRL(record.totalAmount)} • ${record.paymentMethod})`;
+    detailEl.textContent = `${record.services.join(' + ')} • Pronto para o próximo cliente.`;
   } else {
-    titleEl.textContent = `Atendimento de ${clientName} registrado no Google Sheets!`;
-    detailEl.textContent = `${services.join(' + ')}${cosmetics.length ? ` • Cosmético: ${cosmetics.join(', ')}` : ''} • Pronto para registrar o próximo.`;
+    titleEl.textContent = `Atendimento de ${clientName} registrado! (${formatBRL(record.totalAmount)} • ${record.paymentMethod})`;
+    detailEl.textContent = `${record.services.join(' + ')}${cosmetics.length ? ` • Cosmético: ${cosmetics.join(', ')}` : ''} • Salvo na planilha.`;
   }
   banner.hidden = false;
 
@@ -1225,10 +1465,10 @@ function renderRecentRecords() {
     div.innerHTML = `
       <div class="recent-item__top">
         <span>${escapeHTML(r.clientName)}${r.isPlanClient ? ' (Plano)' : ''}</span>
-        <span>${escapeHTML(formatISOToBR(r.date))}</span>
+        <span>${r.totalAmount != null ? `${escapeHTML(formatBRL(r.totalAmount))} • ` : ''}${escapeHTML(formatISOToBR(r.date))}</span>
       </div>
       <div class="recent-item__sub">
-        ${escapeHTML(r.unitName || '')}${r.barber ? ` • ${escapeHTML(r.barber)}` : ''} • ${escapeHTML((r.services || []).join(', '))}${
+        ${escapeHTML(r.unitName || '')}${r.barber ? ` • ${escapeHTML(r.barber)}` : ''}${r.paymentMethod ? ` • ${escapeHTML(r.paymentMethod)}` : ''} • ${escapeHTML((r.services || []).join(', '))}${
           r.cosmetics && r.cosmetics.length ? ` + ${escapeHTML(r.cosmetics.join(', '))}` : ''
         }
       </div>
@@ -1295,6 +1535,21 @@ function bindEvents() {
 
   // Campos do formulário
   document.getElementById('is-plan-client').addEventListener('change', updatePlanToggleUI);
+  document.getElementById('plan-tier-select').addEventListener('change', refreshFinancialPreview);
+
+  document.getElementById('btn-toggle-manual-amount').addEventListener('click', () => {
+    setManualAmountMode(true);
+  });
+  document.getElementById('btn-cancel-manual-amount').addEventListener('click', () => {
+    setManualAmountMode(false);
+  });
+  document.getElementById('manual-amount-input').addEventListener('input', refreshFinancialPreview);
+  document.querySelectorAll('.preset-pill').forEach((pill) => {
+    pill.addEventListener('click', () => {
+      document.getElementById('manual-amount-input').value = pill.dataset.amount;
+      refreshFinancialPreview();
+    });
+  });
 
   const phoneInput = document.getElementById('client-phone');
   phoneInput.addEventListener('input', () => {

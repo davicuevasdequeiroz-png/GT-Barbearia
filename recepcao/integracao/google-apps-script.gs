@@ -22,6 +22,10 @@ const SHEETS = {
   ALL: 'Atendimentos_Geral',
   SEGISMUNDO: 'Unidade_Segismundo',
   GRANADA: 'Unidade_Granada',
+  CAIXA_SEG: 'Caixa_Segismundo',
+  REL_SEG: 'Relatorio_Segismundo',
+  CAIXA_GRA: 'Caixa_Granada',
+  REL_GRA: 'Relatorio_Granada',
   RADAR: 'Radar_Pos_Venda'
 };
 
@@ -43,6 +47,7 @@ function onOpen() {
       .createMenu('✂️ GT Barbearia')
       .addItem('Inicializar Abas da Planilha', 'setupSheets')
       .addItem('🔄 Recalcular Radar de Pós-Venda Agora', 'rebuildPosVendaRadar')
+      .addItem('📅 Adicionar Próximo Mês no Caixa (Segismundo e Granada)', 'promptGenerateFinancialMonth')
       .addItem('⏰ Ativar Atualização Diária Automática (08h)', 'installDailyTrigger')
       .addToUi();
   } catch (err) {
@@ -120,7 +125,10 @@ function setupSheets() {
     'Qtd Serviços',
     'Cosméticos Adquiridos',
     'Registrado Por',
-    'Registrado no Sistema em'
+    'Registrado no Sistema em',
+    'Modalidade / Plano',
+    'Forma de Pagamento',
+    'Valor (R$)'
   ];
 
   ensureSheetWithHeader(ss, SHEETS.ALL, attendanceHeaders);
@@ -143,6 +151,146 @@ function setupSheets() {
   ];
   ensureSheetWithHeader(ss, SHEETS.RADAR, radarHeaders);
   ensureExecutiveDashboard(ss);
+  ensureUnitFinancialTabs(ss, SHEETS.CAIXA_SEG, SHEETS.REL_SEG, SHEETS.SEGISMUNDO, 'SEGISMUNDO PEREIRA');
+  ensureUnitFinancialTabs(ss, SHEETS.CAIXA_GRA, SHEETS.REL_GRA, SHEETS.GRANADA, 'GRANADA');
+}
+
+/**
+ * Cria as abas Caixa_<Unidade> e Relatorio_<Unidade> APENAS se ainda não existirem.
+ * NUNCA apaga nem sobrescreve valores manuais (CashBarber / Observações) lançados pelo gestor!
+ */
+function ensureUnitFinancialTabs(ss, caixaName, relName, sourceUnitSheet, unitLabel) {
+  let caixa = ss.getSheetByName(caixaName);
+  let rel = ss.getSheetByName(relName);
+  if (caixa && caixa.getLastRow() > 1 && rel && rel.getLastRow() > 1) {
+    return;
+  }
+
+  const now = new Date();
+  if (!caixa) caixa = ss.insertSheet(caixaName);
+  if (!rel) rel = ss.insertSheet(relName);
+
+  if (caixa.getLastRow() === 0) {
+    const headers = [
+      'Data',
+      'Forma de Pagamento',
+      'Recepção (Automático)',
+      'CashBarber / Externo (Manual)',
+      'Valor Total',
+      'Observações',
+      'Semana'
+    ];
+    caixa.getRange(1, 1, 1, headers.length).setValues([headers])
+      .setBackground('#111111')
+      .setFontColor('#FF6A00')
+      .setFontWeight('bold')
+      .setFontFamily('Roboto');
+    caixa.setFrozenRows(1);
+    appendMonthToCaixaAndRelatorio(caixa, rel, sourceUnitSheet, unitLabel, now.getFullYear(), now.getMonth() + 1);
+  }
+}
+
+function appendMonthToCaixaAndRelatorio(caixa, rel, sourceUnitSheet, unitLabel, year, month1Based) {
+  const monthNames = [
+    'JANEIRO', 'FEVEREIRO', 'MARÇO', 'ABRIL', 'MAIO', 'JUNHO',
+    'JULHO', 'AGOSTO', 'SETEMBRO', 'OUTUBRO', 'NOVEMBRO', 'DEZEMBRO'
+  ];
+  const mName = monthNames[month1Based - 1];
+  const daysInMonth = new Date(year, month1Based, 0).getDate();
+  const methods = ['Dinheiro', 'Pix', 'Cartão'];
+
+  let weekNum = 1;
+  const weeks = [];
+  let currentWeekDates = [];
+
+  for (let d = 1; d <= daysInMonth; d++) {
+    const dt = new Date(year, month1Based - 1, d, 12, 0, 0);
+    const dow = dt.getDay(); // 0 = Domingo
+    if (dow === 0) {
+      if (currentWeekDates.length > 0) {
+        weeks.push({ label: mName + ' ' + weekNum, dates: currentWeekDates });
+        weekNum++;
+        currentWeekDates = [];
+      }
+      continue;
+    }
+    currentWeekDates.push(dt);
+  }
+  if (currentWeekDates.length > 0) {
+    weeks.push({ label: mName + ' ' + weekNum, dates: currentWeekDates });
+  }
+
+  let startRow = Math.max(2, caixa.getLastRow() + (caixa.getLastRow() > 1 ? 2 : 1));
+  if (caixa.getLastRow() === 1) startRow = 2;
+
+  weeks.forEach(function (wk, wIdx) {
+    wk.dates.forEach(function (dt) {
+      methods.forEach(function (method) {
+        const r = startRow++;
+        caixa.getRange(r, 1).setValue(dt).setNumberFormat('dd/MM/yyyy').setBackground('#FFE8D6').setFontWeight('bold');
+        caixa.getRange(r, 2).setValue(method);
+        caixa.getRange(r, 3).setFormula(
+          '=SUMIFS(' + sourceUnitSheet + '!$O$2:$O; ' + sourceUnitSheet + '!$B$2:$B; A' + r + '; ' + sourceUnitSheet + '!$N$2:$N; B' + r + ')'
+        ).setNumberFormat('R$ #,##0.00');
+        caixa.getRange(r, 4).setNumberFormat('R$ #,##0.00').setBackground('#FFFDF9');
+        caixa.getRange(r, 5).setFormula('=C' + r + '+D' + r).setNumberFormat('R$ #,##0.00').setFontWeight('bold');
+        caixa.getRange(r, 6).setBackground('#F5F5F5');
+        caixa.getRange(r, 7).setValue(wk.label).setHorizontalAlignment('center');
+      });
+    });
+    if (wIdx < weeks.length - 1) startRow++; // linha em branco separando cada semana, igual planilha original
+  });
+
+  // Monta blocos semanais no Relatório Dinâmico da unidade
+  if (rel.getLastRow() === 0) {
+    rel.setHiddenGridlines(true);
+    rel.getRange('B2:F2').merge().setValue('RELATÓRIO FINANCEIRO — UNIDADE ' + unitLabel)
+      .setBackground('#111111').setFontColor('#FF6A00').setFontWeight('bold').setFontSize(13);
+  }
+
+  let relRow = Math.max(4, rel.getLastRow() + 2);
+  weeks.forEach(function (wk) {
+    rel.getRange(relRow, 2, 1, 2).merge().setValue(wk.label)
+      .setBackground('#FF6A00').setFontColor('#FFFFFF').setFontWeight('bold').setHorizontalAlignment('center');
+    relRow++;
+    rel.getRange(relRow, 2, 1, 2).setValues([['Data', 'Faturamento Total']])
+      .setBackground('#111111').setFontColor('#FFFFFF').setFontWeight('bold').setHorizontalAlignment('center');
+    relRow++;
+    const firstDayRow = relRow;
+    wk.dates.forEach(function (dt) {
+      rel.getRange(relRow, 2).setValue(dt).setNumberFormat('dd/MM/yyyy').setHorizontalAlignment('center');
+      rel.getRange(relRow, 3).setFormula('=SUMIF(' + caixa.getName() + '!$A$2:$A; B' + relRow + '; ' + caixa.getName() + '!$E$2:$E)')
+        .setNumberFormat('R$ #,##0.00');
+      relRow++;
+    });
+    rel.getRange(relRow, 2).setValue('Total geral').setFontWeight('bold').setBackground('#E8E6E3').setHorizontalAlignment('center');
+    rel.getRange(relRow, 3).setFormula('=SUM(C' + firstDayRow + ':C' + (relRow - 1) + ')')
+      .setNumberFormat('R$ #,##0.00').setFontWeight('bold').setBackground('#E8E6E3');
+    relRow += 2;
+  });
+}
+
+function promptGenerateFinancialMonth() {
+  const ui = SpreadsheetApp.getUi();
+  const resp = ui.prompt(
+    'Adicionar Mês no Financeiro',
+    'Digite MÊS/ANO (exemplo: 01/2027) para adicionar as semanas em Caixa e Relatório de Segismundo e Granada:',
+    ui.ButtonSet.OK_CANCEL
+  );
+  if (resp.getSelectedButton() !== ui.Button.OK) return;
+  const parts = String(resp.getResponseText() || '').trim().split('/');
+  const m = Number(parts[0]);
+  const y = Number(parts[1]);
+  if (!m || m < 1 || m > 12 || !y || y < 2025) {
+    ui.alert('Formato inválido. Use MM/AAAA (ex.: 01/2027).');
+    return;
+  }
+  const ss = getSpreadsheet();
+  ensureUnitFinancialTabs(ss, SHEETS.CAIXA_SEG, SHEETS.REL_SEG, SHEETS.SEGISMUNDO, 'SEGISMUNDO PEREIRA');
+  ensureUnitFinancialTabs(ss, SHEETS.CAIXA_GRA, SHEETS.REL_GRA, SHEETS.GRANADA, 'GRANADA');
+  appendMonthToCaixaAndRelatorio(ss.getSheetByName(SHEETS.CAIXA_SEG), ss.getSheetByName(SHEETS.REL_SEG), SHEETS.SEGISMUNDO, 'SEGISMUNDO PEREIRA', y, m);
+  appendMonthToCaixaAndRelatorio(ss.getSheetByName(SHEETS.CAIXA_GRA), ss.getSheetByName(SHEETS.REL_GRA), SHEETS.GRANADA, 'GRANADA', y, m);
+  ui.alert('Mês ' + m + '/' + y + ' adicionado com sucesso nas abas de Segismundo e Granada (sem apagar nenhum dado existente)!');
 }
 
 /**
@@ -269,13 +417,16 @@ function ensureSheetWithHeader(ss, name, headers) {
   if (!sheet) {
     sheet = ss.insertSheet(name);
   }
+  if (sheet.getMaxColumns && sheet.getMaxColumns() < headers.length) {
+    sheet.insertColumnsAfter(sheet.getMaxColumns(), headers.length - sheet.getMaxColumns());
+  }
   sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
   const headerRange = sheet.getRange(1, 1, 1, headers.length);
   headerRange
     .setBackground('#111111')
     .setFontColor('#FF6A00')
     .setFontWeight('bold')
-    .setFontFamily('Arial');
+    .setFontFamily('Roboto');
   sheet.setFrozenRows(1);
 
   // Se for aba de atendimentos e já tiver linhas, padroniza datas em DD/MM/YYYY e ordena por data
@@ -301,8 +452,9 @@ function normalizeAndSortAttendanceSheet(sheet) {
     return [v];
   });
   dateRange.setValues(converted).setNumberFormat('dd/MM/yyyy');
+  sheet.getRange(2, 15, lastRow - 1, 1).setNumberFormat('R$ #,##0.00');
   if (lastRow > 2) {
-    sheet.getRange(2, 1, lastRow - 1, 12).sort({ column: 2, ascending: false });
+    sheet.getRange(2, 1, lastRow - 1, 15).sort({ column: 2, ascending: false });
   }
 }
 
@@ -339,6 +491,8 @@ function appendAttendanceRecord(r) {
   const dp = dateStr.split('-').map(Number);
   const visitDateObj = dp.length === 3 && dp[0] > 1900 ? new Date(dp[0], dp[1] - 1, dp[2], 12, 0, 0) : new Date();
 
+  const numericAmount = Math.round((Number(r.totalAmount) || 0) * 100) / 100;
+
   const rowValues = [
     sanitizeCell(r.id || Utilities.getUuid()),
     visitDateObj,
@@ -351,7 +505,10 @@ function appendAttendanceRecord(r) {
     servicesArr.length || 1,
     sanitizeCell(cosmeticsArr.join(', ') || r.cosmeticsText || ''),
     sanitizeCell(r.registeredBy || ''),
-    Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'dd/MM/yyyy HH:mm:ss')
+    Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'dd/MM/yyyy HH:mm:ss'),
+    sanitizeCell(r.modality || (r.isPlanClient ? 'Plano Club GT' : 'Avulso')),
+    sanitizeCell(r.paymentMethod || (numericAmount === 0 ? 'Plano (R$ 0,00)' : '')),
+    numericAmount
   ];
 
   appendAndSortByDate(mainSheet, rowValues);
@@ -372,8 +529,9 @@ function appendAndSortByDate(sheet, rowValues) {
   const lastRow = sheet.getLastRow();
   if (lastRow > 1) {
     sheet.getRange(2, 2, lastRow - 1, 1).setNumberFormat('dd/MM/yyyy');
+    sheet.getRange(2, 15, lastRow - 1, 1).setNumberFormat('R$ #,##0.00');
     if (lastRow > 2) {
-      sheet.getRange(2, 1, lastRow - 1, 12).sort({ column: 2, ascending: false });
+      sheet.getRange(2, 1, lastRow - 1, 15).sort({ column: 2, ascending: false });
     }
   }
 }
@@ -387,7 +545,8 @@ function readAllRecords() {
   const lastRow = sheet.getLastRow();
   if (lastRow <= 1) return [];
 
-  const values = sheet.getRange(2, 1, lastRow - 1, 12).getValues();
+  const colCount = Math.min(15, Math.max(12, sheet.getLastColumn ? sheet.getLastColumn() : 15));
+  const values = sheet.getRange(2, 1, lastRow - 1, colCount).getValues();
   const tz = Session.getScriptTimeZone();
 
   return values.map(function (row) {
@@ -412,6 +571,17 @@ function readAllRecords() {
       .map(function (s) { return s.trim(); })
       .filter(Boolean);
 
+    const modality = String(row[12] || '');
+    const modLow = modality.toLowerCase();
+    const inferredPlanTier =
+      modLow.indexOf('royal') !== -1
+        ? 'royal'
+        : modLow.indexOf('elite') !== -1
+          ? 'elite'
+          : modLow.indexOf('fresh') !== -1
+            ? 'fresh'
+            : '';
+
     return {
       id: String(row[0] || ''),
       date: dateISO,
@@ -422,6 +592,10 @@ function readAllRecords() {
       phone: phone,
       phoneDigits: phoneDigits,
       isPlanClient: String(row[6] || '').toLowerCase() === 'sim',
+      planTier: inferredPlanTier,
+      modality: modality,
+      paymentMethod: String(row[13] || ''),
+      totalAmount: row[14] !== '' && row[14] != null ? Number(row[14]) || 0 : null,
       services: services,
       cosmetics: cosmetics,
       registeredBy: String(row[10] || '')

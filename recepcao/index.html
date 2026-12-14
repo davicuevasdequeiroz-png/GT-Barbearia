@@ -7,8 +7,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="robots" content="noindex, nofollow" />
   <title>GT Barbearia | Recepção &amp; Pós-Venda</title>
-  <link rel="icon" href="../favicon.ico" sizes="16x16 24x24 32x32 48x48 64x64" />
-  <link rel="icon" type="image/svg+xml" href="../favicon.svg" sizes="any" />
+  <link rel="icon" href="/favicon.ico" sizes="16x16 24x24 32x32 48x48 64x64" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" sizes="any" />
 
   <!-- Mesmas fontes oficiais do site GT Barbearia -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -17,7 +17,7 @@
     href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Oswald:wght@400;500;600;700&family=Inter:wght@300;400;500;600&display=swap"
     rel="stylesheet" />
 
-  <link rel="stylesheet" href="recepcao.css" />
+  <link rel="stylesheet" href="/recepcao/recepcao.css" />
 </head>
 
 <body>
@@ -153,15 +153,26 @@
         </div>
 
         <form id="attendance-form" class="attendance-form" autocomplete="off" novalidate>
-          <!-- Toggle Cliente Plano -->
-          <label class="plan-toggle" for="is-plan-client">
-            <input type="checkbox" id="is-plan-client" class="plan-toggle__input" />
-            <span class="plan-toggle__box" aria-hidden="true"></span>
-            <span class="plan-toggle__copy">
-              <strong>CLIENTE DO PLANO (CLUB GT)</strong>
-              <small>Dispensa a obrigatoriedade do celular</small>
-            </span>
-          </label>
+          <!-- Toggle Cliente Plano + Qual Plano -->
+          <div class="plan-block">
+            <label class="plan-toggle" for="is-plan-client">
+              <input type="checkbox" id="is-plan-client" class="plan-toggle__input" />
+              <span class="plan-toggle__box" aria-hidden="true"></span>
+              <span class="plan-toggle__copy">
+                <strong>CLIENTE DO PLANO (CLUB GT)</strong>
+                <small>Zera serviços inclusos no plano, aplica 10% OFF em extras e dispensa celular</small>
+              </span>
+            </label>
+
+            <div id="plan-tier-wrap" class="plan-tier-wrap" hidden>
+              <label for="plan-tier-select" class="field__label">QUAL PLANO DO CLIENTE?</label>
+              <select id="plan-tier-select" class="field__input">
+                <option value="fresh">Fresh Club — Corte ilimitado (R$ 0) + 10% OFF no restante</option>
+                <option value="elite">Elite Club — Corte e Sobrancelha ilimitados (R$ 0) + 10% OFF no restante</option>
+                <option value="royal">Royal Club — Corte e Barba ilimitados (R$ 0) + 10% OFF no restante</option>
+              </select>
+            </div>
+          </div>
 
           <!-- Nome do Cliente + Autocomplete inteligente -->
           <div class="field field--autocomplete">
@@ -214,7 +225,7 @@
           <div class="field">
             <div class="field__head">
               <label class="field__label">SERVIÇO ADQUIRIDO</label>
-              <span class="field__req">OBRIGATÓRIO</span>
+              <span id="service-req-tag" class="field__req">OBRIGATÓRIO</span>
             </div>
             <div id="services-list" class="dynamic-list">
               <!-- Linhas de serviço geradas via JS -->
@@ -240,6 +251,53 @@
             </button>
           </div>
 
+          <!-- Forma de Pagamento + Botão (+) Renovação de Assinatura / Valor Manual -->
+          <div class="field">
+            <div class="field__head">
+              <label for="payment-method" class="field__label">FORMA DE PAGAMENTO</label>
+              <span id="payment-req-tag" class="field__req">OBRIGATÓRIO</span>
+            </div>
+            <select id="payment-method" class="field__input">
+              <option value="">Selecione a forma de pagamento...</option>
+              <option value="Pix">Pix</option>
+              <option value="Cartão">Cartão</option>
+              <option value="Dinheiro">Dinheiro</option>
+            </select>
+
+            <button type="button" id="btn-toggle-manual-amount" class="btn-add-row">
+              <span class="btn-add-row__plus" aria-hidden="true">+</span>
+              <span>RENOVAÇÃO DE PLANO / VALOR MANUAL</span>
+            </button>
+
+            <div id="manual-amount-box" class="manual-amount-box" hidden>
+              <div class="manual-amount-box__head">
+                <label for="manual-amount-input" class="field__label">VALOR ÚNICO A LANÇAR (R$)</label>
+                <button type="button" id="btn-cancel-manual-amount" class="manual-amount-box__cancel">
+                  &times; Usar cálculo automático
+                </button>
+              </div>
+              <input type="text" id="manual-amount-input" class="field__input" inputmode="decimal"
+                placeholder="Ex.: 74,99" />
+              <div class="preset-pills" aria-label="Atalhos de valor de assinatura">
+                <button type="button" class="preset-pill" data-amount="74,99">Fresh R$ 74,99</button>
+                <button type="button" class="preset-pill" data-amount="104,99">Elite R$ 104,99</button>
+                <button type="button" class="preset-pill" data-amount="139,99">Royal R$ 139,99</button>
+              </div>
+              <p class="manual-amount-box__hint">
+                Envia <strong>somente este valor</strong> para o financeiro da planilha (sem somar os serviços acima).
+              </p>
+            </div>
+          </div>
+
+          <!-- Resumo automático do valor que irá para o financeiro -->
+          <div id="amount-preview-bar" class="amount-preview">
+            <div class="amount-preview__left">
+              <span class="amount-preview__label">VALOR PARA O CAIXA</span>
+              <small id="amount-preview-note" class="amount-preview__note">Cálculo automático pela tabela</small>
+            </div>
+            <strong id="amount-preview-value" class="amount-preview__value">R$ 0,00</strong>
+          </div>
+
           <div id="form-error" class="alert alert--error" role="alert" hidden></div>
 
           <button type="submit" id="btn-submit-attendance" class="btn btn--primary btn--submit">
@@ -258,7 +316,6 @@
       <section class="posvenda-shell" aria-labelledby="posvenda-heading">
         <div class="posvenda-header">
           <div>
-            <p class="eyebrow">INTELIGÊNCIA DE RECEITA &amp; RETENÇÃO</p>
             <h1 id="posvenda-heading" class="display-title">RADAR DE <span>PÓS-VENDA.</span></h1>
           </div>
 
@@ -319,8 +376,8 @@
     </main>
   </div>
 
-  <script src="config.js"></script>
-  <script type="module" src="app.js"></script>
+  <script src="/recepcao/config.js"></script>
+  <script type="module" src="/recepcao/app.js"></script>
 </body>
 
 </html>
